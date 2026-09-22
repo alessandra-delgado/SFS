@@ -7,20 +7,17 @@
 (source
  (github username/reponame))
 
-(authors "Author Name <author@example.com>")
+(authors "Alessandra, Tiago")
 
-(maintainers "Maintainer Name <maintainer@example.com>")
+(maintainers "Alessandra")
 
 (license LICENSE)
 
-(documentation https://url/to/documentation)
-
 (package
  (name dpll)
- (synopsis "A short synopsis")
- (description "A longer description")
+ (synopsis "dpll algorithm in ocaml")
+ (description "dpll algorithm in ocaml")
  (depends ocaml)
- (tags
-  ("add topics" "to describe" your project)))
+ (tags ("dpll")))
 
 ; See the complete stanza docs at https://dune.readthedocs.io/en/stable/reference/dune-project/index.html
