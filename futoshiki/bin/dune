@@ -1,4 +1,4 @@
 (executable
  (public_name futoshiki)
  (name main)
- (libraries futoshiki))
+ (libraries futoshiki z3))
