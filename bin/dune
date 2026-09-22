@@ -1,0 +1,4 @@
+(executable
+ (public_name dpll)
+ (name main)
+ (libraries dpll))
