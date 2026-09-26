@@ -6,9 +6,6 @@ end
 module LitSet = Set.Make(Lit)
 module ClauseSet = Set.Make(LitSet)
 
-type clause = LitSet.t
-type formula = ClauseSet.t
-
 let simplify_formula formula lit =
   let ignore_sat = ClauseSet.filter (fun c -> not (LitSet.mem lit c)) formula in
   let remove_lit = ClauseSet.map (fun c -> LitSet.remove (-lit) c) ignore_sat in
@@ -56,14 +53,71 @@ let solve f = dpll f []
 let clause lits = LitSet.of_list lits
 let formula clauses = ClauseSet.of_list clauses
 
+
+let parse_formula s = 
+  let n = String.length s in 
+  let pos = ref 0 in 
+  let skip_ws () = (*whitespace*)
+    while !pos < n && begin match s.[!pos] with ' ' | '\t' | '\n' | '\r' -> true | _ -> false end do
+      incr pos
+    done
+  in
+  let peek () = skip_ws (); if !pos < n then Some s.[!pos] else None in
+  let expect c = 
+    skip_ws ();
+    if !pos < n && s.[!pos] = c then incr pos
+    else failwith (Printf.sprintf "expectd '%c' at pos %d" c !pos)
+  in
+  let parse_int () = (*could be negative too*)
+    skip_ws ();
+    let start = !pos in 
+    if !pos < n && s.[!pos] = '-' then incr pos;
+    while !pos < n && begin match s.[!pos] with '0'..'9' -> true | _ -> false end do 
+      incr pos 
+    done;
+    int_of_string (String.sub s start (!pos -start))
+  in
+  let parse_lit_list () = 
+    expect '[';
+    let lits = ref [] in
+    begin match peek () with 
+    | Some ']' -> ()
+    | _ -> 
+      lits := [parse_int ()];
+      while peek () = Some ',' do
+        expect ',';
+        lits := parse_int () :: !lits
+      done
+    end;
+    expect ']';
+    clause (List.rev !lits)
+  in
+  let clauses = ref [] in
+  (*the main thing*)
+  expect '[';
+  begin match peek () with 
+  | Some ']' -> ()
+  | _ -> 
+    clauses := [parse_lit_list ()];
+    while peek () = Some ',' do
+      expect ',';
+      clauses := parse_lit_list () :: !clauses
+    done
+  end;
+  expect ']'; 
+  formula (List.rev !clauses)
+
+
 let t1 = formula [clause [1; 2]; clause [2; -3; 4]; clause [-1; -2]; clause [-1; -3; -4;]; clause [1]]
 let t2 = formula [clause [1; 2]; clause [-1; 2]; clause [-2; -3]; clause [-2; 3]]
-let run lbl test = 
-  Printf.printf "%s: " lbl;
+let run test = 
   match solve test with
-  | Some assign -> List.iter (Printf.printf "%d ") (List.rev assign); print_newline ()
-  | None -> print_endline "UNSAT"
+  | Some assign -> 
+    let assign = List.sort_uniq (fun a b -> compare (abs a) (abs b)) assign in 
+    let substrs = List.map (fun lit -> Printf.sprintf "x%d = %d" (abs lit) (if lit > 0 then 1 else 0)) (assign) in
+    Printf.printf "SAT: %s\n" (String.concat ", " substrs); (*my only question is if dont-care variables should be displayed too*)
+  | None -> print_endline "UNSAT" 
 
 let () = 
-  run "teste 1" t1;
-  run "teste 2" t2
+  let input = parse_formula Sys.argv.(1) in
+  run input 
