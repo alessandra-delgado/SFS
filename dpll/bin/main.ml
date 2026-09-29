@@ -113,7 +113,6 @@ let parse_formula s =
 let t1 = formula [clause [1; 2]; clause [2; -3; 4]; clause [-1; -2]; clause [-1; -3; -4;]; clause [1]]
 let t2 = formula [clause [1; 2]; clause [-1; 2]; clause [-2; -3]; clause [-2; 3]]
 let run test = 
-  match solve test with
   let fmt_stdout = Format.std_formatter in
   let fmt_stderr = Format.err_formatter in
   begin
