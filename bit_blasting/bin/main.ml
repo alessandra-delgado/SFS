@@ -55,11 +55,91 @@ let solve f = dpll f []
 let clause lits = LitSet.of_list lits
 let formula clauses = ClauseSet.of_list clauses
 
+(*`i dont know where to leave stuff yet ------------------------------------------------- *)
 
-let parse_formula s = 
+(*1- ast*)
+type expr =
+| Const of int
+| Var of string
+| Assgn of string * expr
+| Neg of expr
+| Add of expr * expr
+| Sub of expr * expr
+| Div of expr * expr
+| Shl of expr * expr
+| Shr of expr * expr 
+| And of expr * expr
+| Or of expr * expr
+| Xor of expr * expr
+
+(*2- tokens and tokenizer*)
+type token =
+| TINT of int
+| TIDENT of string
+| TASSGN of string * token
+| TNOT | TAND | TOR | TXOR
+| TPLUS | TMINUS | TSTAR  | TSLASH 
+| TSHR | TSHL 
+| TLPAREN | TRPAREN
+| TEOF
+
+let tokenize s = 
   let n = String.length s in 
   let pos = ref 0 in 
-  let skip_ws () = (*whitespace*)
+  let tokens = ref [] in
+  let is_digit c = c >= '0' && c <= '9' in
+  let is_alpha c = (c >= 'a' && c <= z) || (c >= 'A' && c <= 'Z') in
+  let is_alphanumeric c = is_alpha c || is_digit c in
+  while !pos <= n do
+    (*1 - get current char*)
+    let c = s.[!pos] in
+
+    (*2 - map to token *)
+    begin match c with 
+    | ' ' | '\t' | '\n' | '\r' -> ()
+    | '+' -> tokens := TPLUS :: !tokens
+    | '-' -> tokens := TMINUS :: !tokens
+    | '*' -> tokens := TSTAR :: !tokens
+    | '/' -> tokens := TSLASH :: !tokens
+    | '~' -> tokens := TNOT :: !tokens
+    | '|' -> tokens := TOR :: !tokens
+    | '^' -> tokens := TXOR :: !tokens
+    | '(' -> tokens := TLPAREN :: !tokens
+    | ')' -> tokens := TRPAREN :: !tokens
+    | '&' -> tokens := TAND :: !tokens
+    | '>' when !pos + 1 < n && s.[!pos+1] = '>' -> tokens := TSHR :: !tokens; incr pos
+    | '<' when !pos + 1 < n && s.[!pos+1] = '<' -> tokens := TSHL :: !tokens; incr pos
+    | c when is_alpha c -> 
+      (*alpha char: *)
+      let start = !pos in
+      while !pos < n && is_alphanumeric s.[!pos] do
+        incr pos
+      done;
+      tokens := TIDENT (String.sub s start (!pos-start)) :: !tokens;
+      decr pos;
+    | c when is_digit c ->
+      (*digit*)
+      let start = !pos in
+      while !pos < n && is_digit s.[!pos] do
+        incr pos
+      done;
+      tokens := TINT (int_of_string (String.sub s start (!pos-start))) :: !tokens;
+      decr pos
+    | c -> failwith (Printf.sprintf "unexpected char '%c' at pos %d" c !pos)
+    end;
+    (*3 - increment position *)
+    incr pos;
+    done;
+    List.rev (TEOF :: !tokens)
+
+
+(*
+ * 1. Bit-blasting: Convert bit-vector expressions into Boolean expressions, introducing one Boolean variable for each bit.
+ * 2. SAT solving: Convert the Boolean expression into CNF and solve it using DPLL.
+*)
+
+
+(* let skip_ws () = (*whitespace*)
     while !pos < n && begin match s.[!pos] with ' ' | '\t' | '\n' | '\r' -> true | _ -> false end do
       incr pos
     done
@@ -107,7 +187,8 @@ let parse_formula s =
     done
   end;
   expect ']'; 
-  formula (List.rev !clauses)
+  formula
+   (List.rev !clauses) *)
 
 
 let t1 = formula [clause [1; 2]; clause [2; -3; 4]; clause [-1; -2]; clause [-1; -3; -4;]; clause [1]]
