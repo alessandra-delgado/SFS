@@ -55,30 +55,36 @@ let solve f = dpll f []
 let clause lits = LitSet.of_list lits
 let formula clauses = ClauseSet.of_list clauses
 
-(*`i dont know where to leave stuff yet ------------------------------------------------- *)
+(*`i dont know where to leave the new stuff yet ------------------------------------------------- *)
 
-(*1- ast*)
+(*1- bit vector ast*)
 type expr =
 | Const of int
-| Var of string
-| Assgn of string * expr
-| Neg of expr
-| Add of expr * expr
-| Sub of expr * expr
-| Div of expr * expr
-| Shl of expr * expr
-| Shr of expr * expr 
-| And of expr * expr
-| Or of expr * expr
-| Xor of expr * expr
+| Var   of string
+| Neg   of expr
+| Add   of expr * expr
+| Sub   of expr * expr
+| Div   of expr * expr
+| Shl   of expr * expr
+| Shr   of expr * expr 
+| And   of expr * expr
+| Or    of expr * expr
+| Xor   of expr * expr
+
+(* top level contraint things *)
+type cmp = CEq | CLt | CGt
+type constr = {lhs: expr; op: cmp; rhs: expr}
+
+(*environment for the variables  (NAME * VECTOR SIZE) *)
+type env = (string * int) list 
 
 (*2- tokens and tokenizer*)
 type token =
 | TINT of int
 | TIDENT of string
-| TASSGN of string * token
 | TNOT | TAND | TOR | TXOR
 | TPLUS | TMINUS | TSTAR  | TSLASH 
+| TEQ | TLT |TGT
 | TSHR | TSHL 
 | TLPAREN | TRPAREN
 | TEOF
@@ -88,9 +94,9 @@ let tokenize s =
   let pos = ref 0 in 
   let tokens = ref [] in
   let is_digit c = c >= '0' && c <= '9' in
-  let is_alpha c = (c >= 'a' && c <= z) || (c >= 'A' && c <= 'Z') in
+  let is_alpha c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') in
   let is_alphanumeric c = is_alpha c || is_digit c in
-  while !pos <= n do
+  while !pos < n do
     (*1 - get current char*)
     let c = s.[!pos] in
 
@@ -104,11 +110,14 @@ let tokenize s =
     | '~' -> tokens := TNOT :: !tokens
     | '|' -> tokens := TOR :: !tokens
     | '^' -> tokens := TXOR :: !tokens
+    | '=' -> tokens := TEQ :: !tokens
     | '(' -> tokens := TLPAREN :: !tokens
     | ')' -> tokens := TRPAREN :: !tokens
     | '&' -> tokens := TAND :: !tokens
     | '>' when !pos + 1 < n && s.[!pos+1] = '>' -> tokens := TSHR :: !tokens; incr pos
+    | '>' -> tokens := TGT :: !tokens
     | '<' when !pos + 1 < n && s.[!pos+1] = '<' -> tokens := TSHL :: !tokens; incr pos
+    | '<' -> tokens := TLT :: !tokens
     | c when is_alpha c -> 
       (*alpha char: *)
       let start = !pos in
@@ -138,57 +147,98 @@ let tokenize s =
  * 2. SAT solving: Convert the Boolean expression into CNF and solve it using DPLL.
 *)
 
+let parse_bit_vector_expr tokens =
+  (* peek the next token, returns that same token*) 
+  let peek () = match !tokens with 
+    | t :: _ -> t
+    | [] -> TEOF
+  in 
+  (* remove head token, return rest *)
+  let advance () = match !tokens with 
+    | _ :: tl -> tokens := tl
+    | [] -> () 
+  in
+  (* expect the next token to be t: if this happens, then advance*)
+  let expect t =
+    if peek () = t then advance ()
+    else failwith "parse error: unexpected token"
+  in
 
-(* let skip_ws () = (*whitespace*)
-    while !pos < n && begin match s.[!pos] with ' ' | '\t' | '\n' | '\r' -> true | _ -> false end do
-      incr pos
-    done
-  in
-  let peek () = skip_ws (); if !pos < n then Some s.[!pos] else None in
-  let expect c = 
-    skip_ws ();
-    if !pos < n && s.[!pos] = c then incr pos
-    else failwith (Printf.sprintf "expectd '%c' at pos %d" c !pos)
-  in
-  let parse_int () = (*could be negative too*)
-    skip_ws ();
-    let start = !pos in 
-    if !pos < n && s.[!pos] = '-' then incr pos;
-    while !pos < n && begin match s.[!pos] with '0'..'9' -> true | _ -> false end do 
-      incr pos 
+  (*precedence :  | < ^ < & < ~ *)
+  (*start point, though this chain could have been done differently..*)
+  let rec parse_or () =
+    let lhs = ref (parse_xor ()) in
+    while peek () = TOR do
+      advance (); let rhs = parse_xor () in 
+      lhs := Or (!lhs, rhs)
     done;
-    int_of_string (String.sub s start (!pos -start))
+    !lhs
+  and parse_xor () =
+    let lhs = ref (parse_and ()) in
+    while peek () = TXOR do 
+      advance ();
+      let rhs = parse_and () in
+      lhs := Xor(!lhs, rhs)
+    done;
+    !lhs
+  and parse_and () =
+    let lhs = ref (parse_unary ()) in
+    while peek () = TAND do
+      advance ();
+      let rhs = parse_unary () in
+      lhs := And(!lhs, rhs)
+    done;
+    !lhs
+  and parse_unary () =
+    match peek () with
+    | TNOT -> advance (); Neg(parse_unary ())
+    | _ -> parse_atom ()
+  and parse_atom () = 
+    match peek () with 
+    | TINT n -> advance (); Const n
+    | TIDENT x -> advance (); Var x
+    | TLPAREN ->
+        advance ();
+        let e = parse_or () in
+        (*expect there to be a right parenthesis to match the left one after parsing the inside*)
+        expect TRPAREN;
+        (*though this could have been done with a stack.. i feel that would be more unecessary work though*)
+        e
+    | _ -> failwith "parse error: expected atom"
   in
-  let parse_lit_list () = 
-    expect '[';
-    let lits = ref [] in
-    begin match peek () with 
-    | Some ']' -> ()
-    | _ -> 
-      lits := [parse_int ()];
-      while peek () = Some ',' do
-        expect ',';
-        lits := parse_int () :: !lits
-      done
-    end;
-    expect ']';
-    clause (List.rev !lits)
+  parse_or ()
+  
+(*now we do the same but for the constrainsts... *)
+let parse_constraint tokens = 
+  let tokens = ref tokens in
+  let peek () = match !tokens with 
+    | t :: _ -> t
+    | [] -> TEOF
   in
-  let clauses = ref [] in
-  (*the main thing*)
-  expect '[';
-  begin match peek () with 
-  | Some ']' -> ()
-  | _ -> 
-    clauses := [parse_lit_list ()];
-    while peek () = Some ',' do
-      expect ',';
-      clauses := parse_lit_list () :: !clauses
-    done
-  end;
-  expect ']'; 
-  formula
-   (List.rev !clauses) *)
+  let advance () = match !tokens with
+  | _ :: rest -> tokens := rest
+  | [] -> ()
+  in
+  let lhs = parse_bit_vector_expr tokens in
+  let op = match peek () with 
+    | TEQ -> advance (); CEq
+    | TLT -> advance (); CLt
+    | TGT -> advance (); CGt
+    | _ -> failwith "expected comparison operator"
+  in
+  let rhs = parse_bit_vector_expr tokens in
+  {lhs; op; rhs}
+
+type bool_formula = 
+| BTrue | BFalse
+| BAtom of int
+| BAnd of bool_formula * bool_formula
+| BOr of bool_formula * bool_formula
+| BNot of bool_formula
+
+   
+
+
 
 
 let t1 = formula [clause [1; 2]; clause [2; -3; 4]; clause [-1; -2]; clause [-1; -3; -4;]; clause [1]]
