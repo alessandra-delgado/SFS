@@ -241,8 +241,6 @@ type bool_formula =
 
 
 
-let t1 = formula [clause [1; 2]; clause [2; -3; 4]; clause [-1; -2]; clause [-1; -3; -4;]; clause [1]]
-let t2 = formula [clause [1; 2]; clause [-1; 2]; clause [-2; -3]; clause [-2; 3]]
 let run test = 
   let fmt_stdout = Format.std_formatter in
   let fmt_stderr = Format.err_formatter in
@@ -251,7 +249,7 @@ let run test =
     | Some assign -> 
       let assign = List.sort_uniq (fun a b -> compare (abs a) (abs b)) assign in 
       let substrs = List.map (fun lit -> Printf.sprintf "x%d = %d" (abs lit) (if lit > 0 then 1 else 0)) (assign) in
-      Format.fprintf fmt_stdout "SAT: "; 
+      Format.fprintf fmt_stdout "SAT\n"; 
       let vars_to_print = String.concat ", " substrs in
       (Format.fprintf fmt_stderr "%s\n" vars_to_print)  (*my only question is if dont-care variables should be displayed too*)
     | None -> Format.fprintf fmt_stdout "UNSAT\n" 
@@ -259,6 +257,16 @@ let run test =
   Format.pp_print_flush fmt_stdout ();
   Format.pp_print_flush fmt_stderr ()
 
-let () = 
-  let input = parse_formula Sys.argv.(1) in
+  (*is reading one-line the problem? why do i always seem to be the only one struggling with inputs >:(? SERIOUSLY! *)
+  let _read_all () = 
+    let buf = Buffer.create 1024 in
+    (try
+      while true do 
+        Buffer.add_string buf (input_line stdin);
+        Buffer.add_char buf '\n'
+      done
+    with End_of_file -> ());
+    Buffer.contents buf (*i feel like this isnt even going to work.. or might get stuck depending on how the platform tests it*)
+  in
+  let input = parse_formula (read_line ()) in
   run input
