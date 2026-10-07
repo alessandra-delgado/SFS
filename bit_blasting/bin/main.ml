@@ -207,71 +207,71 @@ let parse_bit_vector_expr tokens =
     match peek () with 
     | TLPAREN -> advance (); let f = parse_formula () in expect TRPAREN; f
     | _ -> parse_atom ()
-
+    
   and parse_atom () =
     match peek () with 
     | TTRUE -> advance (); For_atom (At_true)
     | TFALSE -> advance (); For_atom (At_false)
-    | TIDENT (s) -> advance (); 
+    | _ -> 
+      let lhs = parse_or () in
       begin match peek () with
-      | TLBRACK -> advance (); let w = parse_term () in expect TRBRACK; For_atom (At_width (s, w))
-      | _ -> failwith "expected constant in []"
-      end
-    | _ -> let lhs = parse_term () in 
-      begin match peek () with
-      | TLT -> advance (); let rhs = parse_term () in For_atom (At_rel (lhs, Rel_lt, rhs))
-      | TGT -> advance (); let rhs = parse_term () in For_atom (At_rel (lhs, Rel_gt, rhs))
-      | TEQ -> advance (); let rhs = parse_term () in For_atom (At_rel (lhs, Rel_eq, rhs))
+      | TLBRACK -> advance ();
+        begin match lhs with
+        | Term_var s -> let w = parse_tatom () in expect TRBRACK; 
+          (match w with
+          | Term_const i-> For_atom (At_width (s, i))
+          | _ -> failwith "expected integer")
+        | _ -> failwith "expected a variable (to assign width to)"
+        end
+      | TLT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_lt, rhs))
+      | TGT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_gt, rhs))
+      | TEQ -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_eq, rhs))
       | _ -> failwith "expected relation"
       end
-  and parse_term () =
-
   and parse_or () =
     let lhs = ref (parse_xor ()) in
-    while peek () = TOR do
+    while peek () = TLOR do
       advance (); let rhs = parse_xor () in 
-      lhs := Or (!lhs, rhs)
+      lhs := Term_op (!lhs,Op_or ,rhs)
     done;
     !lhs
   and parse_xor () =
     let lhs = ref (parse_and ()) in
-    while peek () = TXOR do 
+    while peek () = TLXOR do 
       advance ();
       let rhs = parse_and () in
-      lhs := Xor(!lhs, rhs)
+      lhs := Term_op (!lhs,Op_xor ,rhs) 
     done;
     !lhs
   and parse_and () =
     let lhs = ref (parse_unary ()) in
-    while peek () = TAND do
+    while peek () = TLAND do
       advance ();
       let rhs = parse_unary () in
-      lhs := And(!lhs, rhs)
+      lhs := Term_op (!lhs,Op_and ,rhs) 
     done;
     !lhs
   and parse_unary () =
     match peek () with
-    | TNOT -> advance (); Neg(parse_unary ())
-    | _ -> parse_atom ()
-  and parse_atom () = 
+    | TTILDE -> advance (); Term_neg(parse_unary ())
+    | _ -> parse_tatom ()
+  and parse_tatom () = 
     match peek () with 
-    | TINT n -> advance (); Const n
-    | TIDENT x -> advance (); Var x
+    | TINT n -> advance (); Term_const n
+    | TIDENT x -> advance (); Term_var x
     | TLPAREN ->
         advance ();
         let e = parse_or () in
         (*expect there to be a right parenthesis to match the left one after parsing the inside*)
         expect TRPAREN;
-        (*though this could have been done with a stack.. i feel that would be more unecessary work though*)
         e
-    | _ -> failwith "parse error: expected atom"
+    | _ -> failwith "parse error: expected term"
   in
-  parse_formula ()
+  let f = parse_formula () in
+  expect TEOF;
+  f
 
-
-
-
-let run test = 
+let _run test = 
   let fmt_stdout = Format.std_formatter in
   let fmt_stderr = Format.err_formatter in
   begin
@@ -288,6 +288,7 @@ let run test =
   Format.pp_print_flush fmt_stderr ()
 
   (*is reading one-line the problem? why do i always seem to be the only one struggling with inputs >:(? SERIOUSLY! *)
+let () =
   let _read_all () = 
     let buf = Buffer.create 1024 in
     (try
@@ -298,5 +299,6 @@ let run test =
     with End_of_file -> ());
     Buffer.contents buf (*i feel like this isnt even going to work.. or might get stuck depending on how the platform tests it*)
   in
-  let input = parse_formula (read_line ()) in
-  run input
+  let _input = parse_bit_vector_expr (ref (tokenize (_read_all ()))) in
+  ()
+    
