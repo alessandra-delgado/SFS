@@ -95,8 +95,7 @@ and op =
 (* top level contraint things *)
 (* type constr = {lhs: expr; op: cmp; rhs: expr} *)
 
-(* environment for the variables  (NAME * VECTOR SIZE) *)
-let env = Hashtbl.create 5 
+
 
 (*2- tokens and tokenizer*)
 type token =
@@ -280,22 +279,37 @@ let parse_bit_vector_expr tokens =
   in
   parse_all []
 
-let interpret ast =
+
+(* environment for the variables  k,v = (NAME, BOOL VECTOR) *)
+let env = Hashtbl.create 5 
+let index = ref 0
+  let interpret ast =
 
   let rec int_atom ast =
     | At_rel (t1, r, t2) -> 
-    | At_width (Term_var s, Term_const w)  ->
-  and int_atom ast = 
+      let rel = match r with 
+        | Rel_eq -> (* functions here? *)
+        | Rel_gt -> (* or do i just return the operator*)
+        | Rel_lt ->
+        | _ -> "interpreter error: unknown relation"
+      in
+      begin match t1, t2 with
+      | Term_var bv1, Term_var bv2 ->
+      | _ -> failwith "expected bit vectors"
+    | At_width (s, w)  -> Hashtbl.add env s (Array.init w (fun _ -> incr index; !index))
+
+  and int_term ast = 
     match ast with
     | Term_op (t1, o, t2) ->
+
     | Term_var (s)-> s
     | Term_neg (t) -> int_atom t
     | Term_const (c) -> c
   and int_form ast = 
     match ast with
-    | For_or(f1, f2) -> go f1; go f2
-    | For_and (f1, f2) -> go f1; go f2
-    | For_not (f) -> go f
+    | For_or(f1, f2) -> int_form f1; int_form f2
+    | For_and (f1, f2) -> int_form f1; int_form f2
+    | For_not (f) -> int_form f
     | For_atom (a) -> int_atom a
     | () -> ()
   in
