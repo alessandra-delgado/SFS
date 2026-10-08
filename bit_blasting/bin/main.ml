@@ -95,8 +95,8 @@ and op =
 (* top level contraint things *)
 (* type constr = {lhs: expr; op: cmp; rhs: expr} *)
 
-(*environment for the variables  (NAME * VECTOR SIZE) *)
-type env = (string * int) list 
+(* environment for the variables  (NAME * VECTOR SIZE) *)
+let env = Hashtbl.create 5 
 
 (*2- tokens and tokenizer*)
 type token =
@@ -279,6 +279,27 @@ let parse_bit_vector_expr tokens =
       parse_all (f :: acc)
   in
   parse_all []
+
+let interpret ast =
+
+  let rec int_atom ast =
+    | At_rel (t1, r, t2) -> 
+    | At_width (Term_var s, Term_const w)  ->
+  and int_atom ast = 
+    match ast with
+    | Term_op (t1, o, t2) ->
+    | Term_var (s)-> s
+    | Term_neg (t) -> int_atom t
+    | Term_const (c) -> c
+  and int_form ast = 
+    match ast with
+    | For_or(f1, f2) -> go f1; go f2
+    | For_and (f1, f2) -> go f1; go f2
+    | For_not (f) -> go f
+    | For_atom (a) -> int_atom a
+    | () -> ()
+  in
+  go parsed
 
 let _run test = 
   let fmt_stdout = Format.std_formatter in
