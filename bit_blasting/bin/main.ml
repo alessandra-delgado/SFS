@@ -65,8 +65,8 @@ let formula clauses = ClauseSet.of_list clauses
 (*1- bit vector ast*)
 type formula =
 (* formula: formula ^ formula | formula v formula | ¬formula | (formula) | atom *)
-| For_and of formula * formula
 | For_or of formula * formula
+| For_and of formula * formula
 | For_not of formula
 | For_atom of atom
 and atom = 
@@ -107,7 +107,7 @@ type token =
 | TTILDE | TLAND | TLOR | TLXOR
 | TEQ | TLT |TGT
 | TLPAREN | TRPAREN
-| TEOF
+| TNEWLINE | TEOF
 
 let tokenize s = 
   let n = String.length s in 
@@ -122,7 +122,8 @@ let tokenize s =
 
     (*2 - map to token *)
     begin match c with 
-    | ' ' | '\t' | '\n' | '\r' -> ()
+    | ' ' | '\t' | '\r' -> ()
+    | '\n' -> tokens := TNEWLINE :: !tokens 
     (*formulas*)
     | '\172' -> tokens := TNOT :: !tokens (*its the ¬ sign*)
     | '^' -> tokens := TAND :: !tokens
@@ -163,7 +164,7 @@ let tokenize s =
     done;
     List.rev (TEOF :: !tokens)
 
-
+(* menhir and ocamllex REQUIRE different files... parsing has to be done by hand :) *)
 let parse_bit_vector_expr tokens =
   (* peek the next token, returns that same token*) 
   let peek () = match !tokens with 
@@ -181,8 +182,7 @@ let parse_bit_vector_expr tokens =
     else failwith "parse error: unexpected token"
   in
 
-  (*precedence :  | < ^ < & < ~ *)
-  (*start point, though this chain could have been done differently..*)
+  (*precedence ... follows the ast order or something similar*)
   let rec parse_formula () =
     let lhs = ref (parse_and_formula ()) in
     while peek () = TOR do
@@ -267,9 +267,18 @@ let parse_bit_vector_expr tokens =
         e
     | _ -> failwith "parse error: expected term"
   in
-  let f = parse_formula () in
-  expect TEOF;
-  f
+  let rec parse_all acc = 
+    while peek () = TNEWLINE do advance () done;
+    if peek () = TEOF then List.rev acc
+    else 
+      let f = parse_formula () in 
+      begin match peek () with 
+        | TNEWLINE | TEOF -> ()
+        | _ -> failwith "parse error: expected end of line"
+      end;
+      parse_all (f :: acc)
+  in
+  parse_all []
 
 let _run test = 
   let fmt_stdout = Format.std_formatter in
@@ -281,13 +290,12 @@ let _run test =
       let substrs = List.map (fun lit -> Printf.sprintf "x%d = %d" (abs lit) (if lit > 0 then 1 else 0)) (assign) in
       Format.fprintf fmt_stdout "SAT\n"; 
       let vars_to_print = String.concat ", " substrs in
-      (Format.fprintf fmt_stderr "%s\n" vars_to_print)  (*my only question is if dont-care variables should be displayed too*)
+      (Format.fprintf fmt_stderr "%s\n" vars_to_print) 
     | None -> Format.fprintf fmt_stdout "UNSAT\n" 
   end;
   Format.pp_print_flush fmt_stdout ();
   Format.pp_print_flush fmt_stderr ()
 
-  (*is reading one-line the problem? why do i always seem to be the only one struggling with inputs >:(? SERIOUSLY! *)
 let () =
   let _read_all () = 
     let buf = Buffer.create 1024 in
@@ -297,7 +305,7 @@ let () =
         Buffer.add_char buf '\n'
       done
     with End_of_file -> ());
-    Buffer.contents buf (*i feel like this isnt even going to work.. or might get stuck depending on how the platform tests it*)
+    Buffer.contents buf 
   in
   let _input = parse_bit_vector_expr (ref (tokenize (_read_all ()))) in
   ()
