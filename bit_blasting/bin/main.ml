@@ -281,18 +281,24 @@ let parse_bit_vector_expr tokens =
 
 
 (* environment for the variables  k,v = (NAME, BOOL VECTOR) *)
-let env = Hashtbl.create 5 
+let env = Hashtbl.create 16
 let index = ref 0
-  let interpret ast =
+let clauses = ref ClauseSet.empty
 
+(*some helpers*)
+let fresh () = incr index; !index (*create fresh var*)
+let add_clause lits = clauses := ClauseSet.add (LitSet.of_list lits) !clauses (*add the new clauses*)
+
+let true_lit = let v = fresh () in add_clause [v]; v (*unit clause. constant truue variable*)
+let false_lit = -true_lit
+
+
+
+let interpret ast =
+
+    
   let rec int_atom ast =
     | At_rel (t1, r, t2) -> 
-      let rel = match r with 
-        | Rel_eq -> (* functions here? *)
-        | Rel_gt -> (* or do i just return the operator*)
-        | Rel_lt ->
-        | _ -> "interpreter error: unknown relation"
-      in
       begin match t1, t2 with
       | Term_var bv1, Term_var bv2 ->
       | _ -> failwith "expected bit vectors"
