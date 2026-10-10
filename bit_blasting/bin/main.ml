@@ -293,33 +293,148 @@ let true_lit = let v = fresh () in add_clause [v]; v (*unit clause. constant tru
 let false_lit = -true_lit
 
 
+(* Tseytin_transformation - https://en.wikipedia.org/wiki/Tseytin_transformation *)
+let g_not a = -a
+(*these are pretty much the truth tables. xor and xnor are literally bruteforcing.*)
+let g_and a b =
+  let g = fresh () in
+  add_clause [-g; a]; (* g -> a *)
+  add_clause [-g; b]; (* g -> b *)
+  add_clause [-a; -b; g]; (* a ∧ b -> g *)
+  g
+let g_or a b =
+  let g = fresh () in
+  add_clause [g; -a]; (* a -> g *)
+  add_clause [g; -b]; (* b -> g *)
+  add_clause [-g; a; b]; (* g -> a ∨ b *)
+  g
+let g_xor a b =
+  let g = fresh () in
+  add_clause [-a; -b; -g];
+  add_clause [a; b; -g]; 
+  add_clause [a; -b; g];
+  add_clause [-a; b; g];
+  g
+
+let g_xnor a b =
+  let g = fresh () in
+  add_clause [-a; -b; g];
+  add_clause [a; b; g]; 
+  add_clause [a; -b; -g];
+  add_clause [-a; b; -g];
+  g
+  
+let big_and lits = Array.fold_left g_and true_lit lits
+let big_or  lits = Array.fold_left g_or false_lit lits
+  
+
+let create_bit_vec c w = (* write a constant c as a bit vector *)
+  if c < 0 || (w < 62 && c >= 1 lsl w) then failwith "constant does not fit in width"; (*max for ocaml int is 63 bits,*)
+  Array.init w (fun i -> if (c lsr i) land 1 = 1 then true_lit else false_lit) 
+
+let check_same_width v1 v2 = if Array.length v1 <> Array.length v2 then failwith "width mismatch"
+  
+let v_eq v1 v2 =  
+  check_same_width v1 v2;
+  big_and (Array.map2 (fun a b -> g_and a b) v1 v2)
+
+let v_lt v1 v2 = 
+  (*checking from the least significant bit to the most significant bit*)
+  check_same_width v1 v2;
+  let r = ref false_lit in (* flag represents if the low v1 is indeed lower than the low v2*)
+  Array.iteri (fun i a -> 
+    let b = v2.(i) in
+    (* two ways to tell if v1 < v2*)
+    (* a)  a < b : true only when b = 1 and a = 0,  
+     *     -a ^ b : by de morgan ==> -(-a ^ b) <=> a v -b <=> b -> a 
+     *     |> not(b -> a) is the same as a < b *)
+    (*     a   |  b   |  (b -> a)  |  ~(b -> a) *)
+    (*     0   |  0   |     1      |      0
+     *     0   |  1   |     0      |      1
+     *     1   |  0   |     1      |      0
+     *     1   |  1   |     1      |      0     *)
+        
+    let a_lt_b = g_and (-a) b in 
+    (* b) the other way is if we have a tie *)
+    (*    a = b.. in that case we have to see what was previously assigned to r *)
+    (*    xor is true for a =/= b. so we do xnor a b, and conjoin with the value of r*)
+    (*    and (xnor a b) r  ===> will be 0 if a > b, and 1 if a < b*)
+    let a_tie_b = g_and (g_xnor a b) !r in
+    r := g_or a_lt_b a_tie_b
+    ) v1;
+  !r
 
 let interpret ast =
+  (* to predetermine the width that will be used to build vectors *)
+  let rec width_of t = match t with
+  | Term_var s -> Some (Array.length (Hashtbl.find env s))
+  | Term_const _ -> None
+  | Term_neg t -> width_of t
+  | Term_op (a, _, b) -> match width_of a with Some w -> Some w | None -> width_of b
+  in
+  let pair_width t1 t2 hint = 
+    match width_of t1, width_of t2 with 
+    | Some w, _ | None, Some w -> Some w
+    | None, None -> hint (*on the worst case scenario: there will be no hint and the program dies*)
+  in
 
-    
-  let rec int_atom ast =
-    | At_rel (t1, r, t2) -> 
-      begin match t1, t2 with
-      | Term_var bv1, Term_var bv2 ->
-      | _ -> failwith "expected bit vectors"
-    | At_width (s, w)  -> Hashtbl.add env s (Array.init w (fun _ -> incr index; !index))
+  let rec declare_form = function (*pre-pass just to add variables to the env first*)
+    | For_atom (At_width (s, w)) -> 
+      if w >= 62 || w < 1 then failwith "invalid argument width"; 
+      Hashtbl.replace env s (Array.init w (fun _ -> fresh ()))
+    | For_or (a, b) | For_and (a, b) -> declare_form a; declare_form b
+    | For_not f -> declare_form f
+    | For_atom _ -> ()
+  in
 
-  and int_term ast = 
+  let rec int_atom = function
+    | At_true  -> true_lit
+    | At_false -> false_lit
+    | At_width _ -> true_lit
+    | At_rel (t1, r, t2) ->
+      (*t1 or t2 could be constants or variables though...*)
+      let h = pair_width t1 t2 None in
+      let v1 = int_term h t1 in 
+      let v2 = int_term h t2 in
+      match r with
+        | Rel_eq -> v_eq v1 v2
+        | Rel_lt -> v_lt v1 v2
+        | Rel_gt -> v_lt v2 v1
+
+  and int_term hint ast =  (*returns arrays of literals *)
     match ast with
-    | Term_op (t1, o, t2) ->
-
-    | Term_var (s)-> s
-    | Term_neg (t) -> int_atom t
-    | Term_const (c) -> c
+    | Term_var (s) -> 
+      begin match Hashtbl.find_opt env s with 
+      | Some v -> v 
+      | _ -> failwith (Printf.sprintf "%s was never declared in the scope" s)
+    end 
+    | Term_neg (t) -> Array.map g_not (int_term hint t)
+    | Term_const (c) ->
+      let w = match hint with
+      | Some v -> v
+      | None -> failwith "expected Some hint on the vector size"
+      in
+      create_bit_vec c w
+    | Term_op (t1, o, t2) -> (*t1 and t2 could also be variables *)
+      let v1 = int_term hint t1 in
+      let v2 = int_term hint t2 in
+      check_same_width v1 v2;
+      let op_gate = match o with Op_and -> g_and | Op_or -> g_or | Op_xor -> g_xor in
+      let v3 = Array.mapi (fun i a -> 
+        let b = v2.(i) in
+        op_gate a b 
+      ) v1 in
+      v3
   and int_form ast = 
     match ast with
-    | For_or(f1, f2) -> int_form f1; int_form f2
-    | For_and (f1, f2) -> int_form f1; int_form f2
-    | For_not (f) -> int_form f
+    | For_or(f1, f2) -> g_or (int_form f1) (int_form f2)
+    | For_and (f1, f2) -> g_and (int_form f1) (int_form f2)
+    | For_not (f) -> g_not (int_form f)
     | For_atom (a) -> int_atom a
-    | () -> ()
   in
-  go parsed
+  declare_form ast; (*will update the env*)
+  int_form ast (*now we can run..*)
+  
 
 let _run test = 
   let fmt_stdout = Format.std_formatter in
@@ -349,5 +464,9 @@ let () =
     Buffer.contents buf 
   in
   let _input = parse_bit_vector_expr (ref (tokenize (_read_all ()))) in
+  (*1 - parse*)
+  (*2 - declare formulas *)
+  (*3 - add clauses*)
+  (*4 - solve*)
   ()
     
