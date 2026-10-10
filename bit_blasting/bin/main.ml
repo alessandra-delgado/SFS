@@ -70,10 +70,8 @@ type formula =
 | For_not of formula
 | For_atom of atom
 and atom = 
-(* atom: term rel term | boolean-identifier (true/false?) | term[constant]*)
+(* atom: term rel term | boolean-identifier -> i dont think i need it for anything so i left it out | term[constant]*)
 | At_rel of term * rel * term
-| At_true
-| At_false
 | At_width  of string * int
 and rel =
 (* rel: = | < | >*)
@@ -119,14 +117,14 @@ let tokenize s =
     (*1 - get current char*)
     let c = s.[!pos] in
 
+    (*i just copied the unicode from the book. If yoda doesnt use them I'll be a little disappointed *)
     (*2 - map to token *)
     begin match c with 
-    | ' ' | '\t' | '\r' -> ()
-    | '\n' -> tokens := TNEWLINE :: !tokens 
+    | ' ' | '\n' | '\t' | '\r' -> ()
     (*formulas*)
-    | '\172' -> tokens := TNOT :: !tokens (*its the ¬ sign*)
-    | '^' -> tokens := TAND :: !tokens
-    | 'v' -> tokens := TOR :: !tokens
+    | '\194' when !pos + 1 < n && (s.[!pos + 1] = '\172') -> tokens := TNOT :: !tokens (* ¬ *); pos := !pos + 1
+    | '\226' when !pos + 2 < n && (s.[!pos+1] = '\136') && (s.[!pos+2] = '\167') -> tokens := TAND :: !tokens (* ∧ *); pos := !pos + 2
+    | '\226' when !pos + 2 < n && (s.[!pos+1] = '\136') && (s.[!pos+2] = '\168') -> tokens := TOR :: !tokens (* ∨ *); pos := !pos + 2
     | '(' -> tokens := TLPAREN :: !tokens
     | ')' -> tokens := TRPAREN :: !tokens
     (*rel*)
@@ -137,7 +135,7 @@ let tokenize s =
     | '~' -> tokens := TTILDE :: !tokens
     | '&' -> tokens := TLAND :: !tokens
     | '|' -> tokens := TLOR :: !tokens
-    | '+' -> tokens := TLXOR :: !tokens (* what do i do in this case :( *)
+    | '\226' when !pos + 2 < n && (s.[!pos+1] = '\138') && (s.[!pos+2] = '\149')  -> tokens := TLXOR :: !tokens (* ⊕ *); pos := !pos + 2
     | '[' -> tokens := TLBRACK :: !tokens
     | ']' -> tokens := TRBRACK :: !tokens
     | c when is_alpha c -> 
@@ -204,13 +202,24 @@ let parse_bit_vector_expr tokens =
     | _ -> parse_formula_atom ()
   and parse_formula_atom () = 
     match peek () with 
-    | TLPAREN -> advance (); let f = parse_formula () in expect TRPAREN; f
+    | TLPAREN -> 
+      let stash = !tokens in 
+      begin 
+        try 
+          advance ();
+          let f = parse_formula () in
+          expect TRPAREN; 
+          f
+        with Failure _ -> 
+          tokens := stash;
+          parse_atom () (* pretend that nothing happened *)
+          (*jk, but because originally we try to parse a formula, if we want to use parenthesis for anything else 
+            it wont parse correctly. so we try to parse first if its a formula *)
+      end
     | _ -> parse_atom ()
     
   and parse_atom () =
     match peek () with 
-    | TTRUE -> advance (); For_atom (At_true)
-    | TFALSE -> advance (); For_atom (At_false)
     | _ -> 
       let lhs = parse_or () in
       begin match peek () with
@@ -266,7 +275,7 @@ let parse_bit_vector_expr tokens =
         e
     | _ -> failwith "parse error: expected term"
   in
-  let rec parse_all acc = 
+  (* let rec parse_all acc = 
     while peek () = TNEWLINE do advance () done;
     if peek () = TEOF then List.rev acc
     else 
@@ -276,8 +285,11 @@ let parse_bit_vector_expr tokens =
         | _ -> failwith "parse error: expected end of line"
       end;
       parse_all (f :: acc)
-  in
-  parse_all []
+  in 
+  parse_all [] *) (* ill leave this out for the time being *)
+  let f = parse_formula () in
+  expect TEOF;
+  f
 
 
 (* environment for the variables  k,v = (NAME, BOOL VECTOR) *)
@@ -325,7 +337,6 @@ let g_xnor a b =
   g
   
 let big_and lits = Array.fold_left g_and true_lit lits
-let big_or  lits = Array.fold_left g_or false_lit lits
   
 
 let create_bit_vec c w = (* write a constant c as a bit vector *)
@@ -336,7 +347,7 @@ let check_same_width v1 v2 = if Array.length v1 <> Array.length v2 then failwith
   
 let v_eq v1 v2 =  
   check_same_width v1 v2;
-  big_and (Array.map2 (fun a b -> g_and a b) v1 v2)
+  big_and (Array.map2 (fun a b -> g_xnor a b) v1 v2)
 
 let v_lt v1 v2 = 
   (*checking from the least significant bit to the most significant bit*)
@@ -388,8 +399,6 @@ let interpret ast =
   in
 
   let rec int_atom = function
-    | At_true  -> true_lit
-    | At_false -> false_lit
     | At_width _ -> true_lit
     | At_rel (t1, r, t2) ->
       (*t1 or t2 could be constants or variables though...*)
@@ -433,7 +442,7 @@ let interpret ast =
     | For_atom (a) -> int_atom a
   in
   declare_form ast; (*will update the env*)
-  int_form ast (*now we can run..*)
+  add_clause [int_form ast] (*now we can run..*)
   
 
 let _run test = 
@@ -442,11 +451,34 @@ let _run test =
   begin
     match solve test with
     | Some assign -> 
-      let assign = List.sort_uniq (fun a b -> compare (abs a) (abs b)) assign in 
+      (* let assign = List.sort_uniq (fun a b -> compare (abs a) (abs b)) assign in 
       let substrs = List.map (fun lit -> Printf.sprintf "x%d = %d" (abs lit) (if lit > 0 then 1 else 0)) (assign) in
       Format.fprintf fmt_stdout "SAT\n"; 
       let vars_to_print = String.concat ", " substrs in
-      (Format.fprintf fmt_stderr "%s\n" vars_to_print) 
+      (Format.fprintf fmt_stderr "%s\n" vars_to_print)  *)
+      (*the individual variables become unreadable for me at some point*)
+
+      Format.fprintf fmt_stdout "SAT\n"; 
+
+      let _print_in_dec () = 
+        Hashtbl.iter (fun name bits ->
+        let value = ref 0 in
+        Array.iteri (fun i v ->
+          if List.mem v assign then value := !value lor (1 lsl i)
+        ) bits;
+        Format.fprintf fmt_stderr "%s = %d\n" name !value
+        ) env
+      in
+      let _print_in_bin () = 
+        Hashtbl.iter (fun name bits ->
+          let n = Array.length bits in
+          let value = ref (String.init n (fun i ->
+            if List.mem bits.(n - 1 - i) assign then '1' else '0')) in
+          Format.fprintf fmt_stderr "%s = %s\n" name !value
+        ) env
+      in
+      _print_in_bin ()(*;
+      _print_in_dec ()*)
     | None -> Format.fprintf fmt_stdout "UNSAT\n" 
   end;
   Format.pp_print_flush fmt_stdout ();
@@ -463,10 +495,12 @@ let () =
     with End_of_file -> ());
     Buffer.contents buf 
   in
-  let _input = parse_bit_vector_expr (ref (tokenize (_read_all ()))) in
   (*1 - parse*)
-  (*2 - declare formulas *)
-  (*3 - add clauses*)
-  (*4 - solve*)
-  ()
+  let _input = parse_bit_vector_expr (ref (tokenize (_read_all ()))) in
+
+  (*2 - "interpret" *)
+  interpret _input;
+
+  (*3 - solve*)
+  _run !clauses
     
