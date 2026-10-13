@@ -504,3 +504,19 @@ let () =
   (*3 - solve*)
   _run !clauses
     
+(* 
+  flattening bit-vector arithmetic
+    a b i
+    | | |
+    [FA]
+    |  |
+    o  s
+
+  _full_adder____
+  s = (a+b+i) mod 2 = a xor b xor i
+  o = (a+b+i) div 2 = a . b + a . i + b . i
+
+  os blocos são encadeados : 8 bit ripple carry adder
+
+
+*)
