@@ -1,0 +1,36 @@
+start: expression
+
+?expression: variable
+           | NUMBER                 -> number
+           | NOT expression         -> not_expr
+           | expression ADD expression -> add_expr
+           | expression SUB expression -> sub_expr
+           | expression MULT expression -> mult_expr
+           | expression DIV expression -> div_expr
+           | expression LSHIFT expresison -> lshift_expr
+           | expresison RSHIFT expression -> rshift_expr
+           | expression AND expression -> and_expr
+           | expression OR expression -> or_expr
+           | expression XOR expression -> xor_expr
+           | expresison EQUALS expresison -> equals_expr
+
+
+
+variable: NAME -> variable
+
+ADD:"+"
+SUB:"-"
+MULT: "·"
+DIV: "/"
+LSHIFT:"<<"
+RSHIFT: ">>"
+AND: "&"
+OR: "|"
+XOR: "XOR"
+NOT: "NOT"
+EQUALS: "="
+
+%import common.CNAME -> NAME
+%import common.NUMBER
+%import common.WS
+%ignore WS
