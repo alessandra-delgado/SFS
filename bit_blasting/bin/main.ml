@@ -73,7 +73,7 @@ type formula =
 and atom = 
 (* atom: term rel term | boolean-identifier -> i dont think i need it for anything so i left it out | term[constant]*)
 | At_rel of term * rel * term
-(* | At_width  of string * int *)
+| At_index of term * int (* more fitting name *)
 and rel =
 (* rel: = | < | >*)
 | Rel_eq
@@ -171,7 +171,6 @@ let tokenize s =
     done;
     List.rev (TEOF :: !tokens)
 
-(* menhir and ocamllex REQUIRE different files... parsing has to be done by hand :) *)
 let parse_bit_vector_expr tokens =
   (* peek the next token, returns that same token*) 
   let peek () = match !tokens with 
@@ -229,10 +228,15 @@ let parse_bit_vector_expr tokens =
   and parse_atom () =
     let lhs = parse_or () in
     match peek () with 
+      | TLBRACK ->
+        advance ();
+        let n = match peek () with TINT n -> advance (); n | _ -> failwith "expected constant" in
+        expect TRBRACK;
+        For_atom (At_index (lhs, n))
       | TLT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_lt, rhs))
       | TGT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_gt, rhs))
       | TEQ -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_eq, rhs))
-      | _ -> failwith "expected relation"
+      | _ -> failwith ("expected relation") (*what did you choke on?*)
   (*some of this is quite repetitive vvv , im pretty sure i could change it*)
   and parse_or () =
     let lhs = ref (parse_xor ()) in
@@ -471,6 +475,10 @@ let interpret ast =
   in
 
   let rec int_atom = function
+    | At_index (t, n) ->
+      let v = int_term (Some width) t in
+      if n < 0 || n >= width then failwith "bit index out of range";
+      v.(n)
     | At_rel (t1, r, t2) ->
       (*t1 or t2 could be constants or variables though...*)
       let v1 = int_term (Some width) t1 in 
