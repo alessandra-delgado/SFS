@@ -1,4 +1,5 @@
 open Format
+let width = try int_of_string Sys.argv.(1) with _ -> 16
 
 module Lit = struct 
   type t = int
@@ -72,7 +73,7 @@ type formula =
 and atom = 
 (* atom: term rel term | boolean-identifier -> i dont think i need it for anything so i left it out | term[constant]*)
 | At_rel of term * rel * term
-| At_width  of string * int
+(* | At_width  of string * int *)
 and rel =
 (* rel: = | < | >*)
 | Rel_eq
@@ -85,15 +86,16 @@ and term =
 | Term_neg    of term
 | Term_const  of int
 and op = 
-(* op: & | | | ⊕ *)
+(* op: & | | | ⊕ | + | - | · | / | >> | <<*)
 | Op_and
 | Op_or
 | Op_xor
-
-(* top level contraint things *)
-(* type constr = {lhs: expr; op: cmp; rhs: expr} *)
-
-
+| Op_add
+| Op_sub
+| Op_mul
+| Op_div
+| Op_shiftl
+| Op_shiftr
 
 (*2- tokens and tokenizer*)
 type token =
@@ -101,7 +103,9 @@ type token =
 | TIDENT of string | TLBRACK | TRBRACK 
 | TTRUE | TFALSE
 | TNOT | TAND | TOR
+| TSHR | TSHL
 | TTILDE | TLAND | TLOR | TLXOR
+| TADD | TSUB | TMUL | TDIV
 | TEQ | TLT |TGT
 | TLPAREN | TRPAREN
 | TNEWLINE | TEOF
@@ -129,12 +133,18 @@ let tokenize s =
     | ')' -> tokens := TRPAREN :: !tokens
     (*rel*)
     | '=' -> tokens := TEQ :: !tokens
+    | '>' when !pos + 1 < n && s.[!pos+1] = '>' -> tokens := TSHR :: !tokens; incr pos
     | '>' -> tokens := TGT :: !tokens
+    | '<' when !pos + 1 < n && s.[!pos+1] = '<' -> tokens := TSHL :: !tokens; incr pos
     | '<' -> tokens := TLT :: !tokens
     (*terms*)
     | '~' -> tokens := TTILDE :: !tokens
     | '&' -> tokens := TLAND :: !tokens
     | '|' -> tokens := TLOR :: !tokens
+    | '+' -> tokens := TADD :: !tokens
+    | '-' -> tokens := TSUB :: !tokens
+    | '\194' when !pos + 1 < n && s.[!pos+1] = '\183' -> tokens := TMUL :: !tokens; incr pos
+    | '/' -> tokens := TDIV :: !tokens
     | '\226' when !pos + 2 < n && (s.[!pos+1] = '\138') && (s.[!pos+2] = '\149')  -> tokens := TLXOR :: !tokens (* ⊕ *); pos := !pos + 2
     | '[' -> tokens := TLBRACK :: !tokens
     | ']' -> tokens := TRBRACK :: !tokens
@@ -179,7 +189,7 @@ let parse_bit_vector_expr tokens =
     else failwith "parse error: unexpected token"
   in
 
-  (*precedence ... follows the ast order or something similar*)
+  (*precedence ... follows the ast order for the most part*)
   let rec parse_formula () =
     let lhs = ref (parse_and_formula ()) in
     while peek () = TOR do
@@ -213,29 +223,17 @@ let parse_bit_vector_expr tokens =
         with Failure _ -> 
           tokens := stash;
           parse_atom () (* pretend that nothing happened *)
-          (*jk, but because originally we try to parse a formula, if we want to use parenthesis for anything else 
-            it wont parse correctly. so we try to parse first if its a formula *)
       end
     | _ -> parse_atom ()
     
   and parse_atom () =
+    let lhs = parse_or () in
     match peek () with 
-    | _ -> 
-      let lhs = parse_or () in
-      begin match peek () with
-      | TLBRACK -> advance ();
-        begin match lhs with
-        | Term_var s -> let w = parse_tatom () in expect TRBRACK; 
-          (match w with
-          | Term_const i-> For_atom (At_width (s, i))
-          | _ -> failwith "expected integer")
-        | _ -> failwith "expected a variable (to assign width to)"
-        end
       | TLT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_lt, rhs))
       | TGT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_gt, rhs))
       | TEQ -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_eq, rhs))
       | _ -> failwith "expected relation"
-      end
+  (*some of this is quite repetitive vvv , im pretty sure i could change it*)
   and parse_or () =
     let lhs = ref (parse_xor ()) in
     while peek () = TLOR do
@@ -252,11 +250,38 @@ let parse_bit_vector_expr tokens =
     done;
     !lhs
   and parse_and () =
-    let lhs = ref (parse_unary ()) in
+    let lhs = ref (parse_shift ()) in
     while peek () = TLAND do
       advance ();
-      let rhs = parse_unary () in
+      let rhs = parse_shift () in
       lhs := Term_op (!lhs,Op_and ,rhs) 
+    done;
+    !lhs
+  and parse_shift () = 
+    let lhs = ref (parse_add ()) in 
+    while peek () = TSHL || peek () = TSHR do
+      let op = if peek () = TSHL then Op_shiftl else Op_shiftr in 
+      advance ();
+      let rhs = parse_add () in 
+      lhs := Term_op (!lhs, op, rhs)
+    done;
+    !lhs
+  and parse_add () = 
+    let lhs = ref (parse_mul ()) in 
+    while peek () = TADD || peek () = TSUB do
+      let op = if peek () = TADD then Op_add else Op_sub in 
+      advance ();
+      let rhs = parse_mul () in
+      lhs := Term_op (!lhs, op, rhs)
+    done;
+    !lhs
+  and parse_mul () =
+    let lhs = ref (parse_unary ()) in
+    while peek () = TMUL || peek () = TDIV do 
+      let op = if peek () = TMUL then Op_mul else Op_div in 
+      advance ();
+      let rhs = parse_unary () in 
+      lhs := Term_op (!lhs, op, rhs)
     done;
     !lhs
   and parse_unary () =
@@ -275,18 +300,6 @@ let parse_bit_vector_expr tokens =
         e
     | _ -> failwith "parse error: expected term"
   in
-  (* let rec parse_all acc = 
-    while peek () = TNEWLINE do advance () done;
-    if peek () = TEOF then List.rev acc
-    else 
-      let f = parse_formula () in 
-      begin match peek () with 
-        | TNEWLINE | TEOF -> ()
-        | _ -> failwith "parse error: expected end of line"
-      end;
-      parse_all (f :: acc)
-  in 
-  parse_all [] *) (* ill leave this out for the time being *)
   let f = parse_formula () in
   expect TEOF;
   f
@@ -375,9 +388,71 @@ let v_lt v1 v2 =
     ) v1;
   !r
 
+(* multiplexer as a gate : if s then a else b*)
+let g_mux s a b = g_or (g_and s a) (g_and (-s) (b))
+
+(* full adder : adding 2 bits and the carry in *)
+let full_adder a b c = 
+  let x = g_xor a b in 
+  (g_xor x c, g_or (g_and a b) (g_and x c))
+
+(* ripple : sum mod 2^width, carry out*)
+let v_add_carry v1 v2 carry_in = 
+  let w = Array.length v1 in (*v_div calls v_sub, which calls this one, with WIDTH + 1 BITS*)
+  let sum = Array.make w false_lit in 
+  let carry = ref carry_in in 
+  for i = 0 to width - 1 do
+    let (si, ci) = full_adder v1.(i) v2.(i) !carry in 
+    sum.(i) <- si; carry := ci  (*progpagate the carry*)
+  done;
+  (sum, !carry)
+
+let v_add a b = fst (v_add_carry a b false_lit)
+let v_sub a b = fst (v_add_carry a (Array.map g_not b) true_lit) (* a + -b + 1*)
+
+(* shift left by a fixed k*)
+let shift_const left v k = 
+  Array.init width (fun i -> 
+    let j = if left then i - k else i + k in
+    if j >= 0 && j < width then v.(j) else false_lit)
+
+let v_mul a b = 
+  let acc = ref (Array.make width false_lit) in
+  (* shift and add *)
+  for i = 0 to width - 1 do (*kind of like when you do it on paper?*)
+    let pp = Array.map (fun x -> g_and x b.(i)) (shift_const true a i) in
+    acc := v_add ! acc pp
+  done;
+  !acc
+
+(* shifts by a variable amount, either left or right, label is just for better readability*)
+let v_shift ~left vec amount = 
+  let res = ref vec in
+  let overflow = ref false_lit in
+  Array.iteri 
+    ( fun k s ->
+      if 1 lsl k < width then res := Array.map2 (g_mux s) (shift_const left !res (1 lsl k) ) !res
+      else overflow := g_or !overflow s
+  ) amount; 
+  Array.map (fun r -> g_and (-(!overflow)) r) !res
+
+(* textbook long div*)
+let v_div a b = 
+  let b' = Array.append b [| false_lit |] in
+  let result = ref (Array.make (width + 1) false_lit) in (*one more bit*)
+  let quocient = Array.make width false_lit in 
+  for i = width - 1 downto 0 do
+    let sh = Array.append [| a.(i) |] (Array.sub !result 0 width) in
+    let gt_or_eq = g_not (v_lt sh b') in
+    quocient.(i) <- gt_or_eq;
+    result := Array.map2 (g_mux gt_or_eq) (v_sub sh b') sh
+  done;
+  quocient
+
 let interpret ast =
+  (*it pains me to erase so much...*)
   (* to predetermine the width that will be used to build vectors *)
-  let rec width_of t = match t with
+  (* let rec width_of t = match t with
   | Term_var s -> Some (Array.length (Hashtbl.find env s))
   | Term_const _ -> None
   | Term_neg t -> width_of t
@@ -387,24 +462,19 @@ let interpret ast =
     match width_of t1, width_of t2 with 
     | Some w, _ | None, Some w -> Some w
     | None, None -> hint (*on the worst case scenario: there will be no hint and the program dies*)
-  in
+  in *)
 
   let rec declare_form = function (*pre-pass just to add variables to the env first*)
-    | For_atom (At_width (s, w)) -> 
-      if w >= 62 || w < 1 then failwith "invalid argument width"; 
-      Hashtbl.replace env s (Array.init w (fun _ -> fresh ()))
     | For_or (a, b) | For_and (a, b) -> declare_form a; declare_form b
     | For_not f -> declare_form f
     | For_atom _ -> ()
   in
 
   let rec int_atom = function
-    | At_width _ -> true_lit
     | At_rel (t1, r, t2) ->
       (*t1 or t2 could be constants or variables though...*)
-      let h = pair_width t1 t2 None in
-      let v1 = int_term h t1 in 
-      let v2 = int_term h t2 in
+      let v1 = int_term (Some width) t1 in 
+      let v2 = int_term (Some width) t2 in
       match r with
         | Rel_eq -> v_eq v1 v2
         | Rel_lt -> v_lt v1 v2
@@ -415,7 +485,11 @@ let interpret ast =
     | Term_var (s) -> 
       begin match Hashtbl.find_opt env s with 
       | Some v -> v 
-      | _ -> failwith (Printf.sprintf "%s was never declared in the scope" s)
+      | None -> (* failwith (Printf.sprintf "%s was never declared in the scope" s) *)
+          (*create a new one..*)
+          let vec = (Array.init width (fun _ -> fresh ())) in
+          Hashtbl.replace env s vec;
+          vec
     end 
     | Term_neg (t) -> Array.map g_not (int_term hint t)
     | Term_const (c) ->
@@ -428,12 +502,17 @@ let interpret ast =
       let v1 = int_term hint t1 in
       let v2 = int_term hint t2 in
       check_same_width v1 v2;
-      let op_gate = match o with Op_and -> g_and | Op_or -> g_or | Op_xor -> g_xor in
-      let v3 = Array.mapi (fun i a -> 
-        let b = v2.(i) in
-        op_gate a b 
-      ) v1 in
-      v3
+      begin match o with 
+      | Op_and -> Array.map2 g_and v1 v2 
+      | Op_or -> Array.map2 g_or v1 v2
+      | Op_xor -> Array.map2 g_xor v1 v2
+      | Op_add -> v_add v1 v2
+      | Op_sub -> v_sub v1 v2
+      | Op_mul -> v_mul v1 v2
+      | Op_div -> v_div v1 v2
+      | Op_shiftl -> v_shift ~left:true v1 v2
+      | Op_shiftr -> v_shift ~left:false v1 v2
+      end
   and int_form ast = 
     match ast with
     | For_or(f1, f2) -> g_or (int_form f1) (int_form f2)
@@ -495,6 +574,7 @@ let () =
     with End_of_file -> ());
     Buffer.contents buf 
   in
+
   (*1 - parse*)
   let _input = parse_bit_vector_expr (ref (tokenize (_read_all ()))) in
 
@@ -504,7 +584,7 @@ let () =
   (*3 - solve*)
   _run !clauses
     
-(* 
+(* --- apontamentos aula
   flattening bit-vector arithmetic
     a b i
     | | |
