@@ -14,13 +14,6 @@ let simplify_formula formula lit =
   let remove_lit = ClauseSet.map (fun c -> LitSet.remove (-lit) c) ignore_sat in
   remove_lit
   
-let find_unit formula = 
-  ClauseSet.fold (fun c acc -> 
-    match acc with
-    | Some _ -> acc
-    | None -> if LitSet.cardinal c = 1 then Some c else None)
-  formula None
-
 let simplify_many formula lits =
   formula
   |> ClauseSet.filter (fun c -> LitSet.disjoint c lits)
@@ -35,7 +28,8 @@ let rec propagate_unit formula assignments =
   else
     propagate_unit (simplify_many formula units) (LitSet.elements units @ assignments)
 
-  let eliminate_pure formula assignments =
+(* commented out because might be useful in the future again *)
+(*   let eliminate_pure formula assignments =
     let all_literals formula = 
       ClauseSet.fold (fun c acc -> LitSet.union c acc) formula LitSet.empty
     in
@@ -44,7 +38,7 @@ let rec propagate_unit formula assignments =
       LitSet.filter (fun l -> not (LitSet.mem (-l) all)) all
     in
   let pures = pure_literals formula in
-  LitSet.fold (fun lit (f, assign) -> (simplify_formula f lit, lit :: assign)) pures (formula, assignments)
+  LitSet.fold (fun lit (f, assign) -> (simplify_formula f lit, lit :: assign)) pures (formula, assignments) *)
 
 let decision_vars : int list ref = ref []
 let choose_literal formula =
@@ -454,7 +448,7 @@ let v_add_carry v1 v2 carry_in =
   let w = Array.length v1 in (*v_div calls v_sub, which calls this one, with WIDTH + 1 BITS*)
   let sum = Array.make w false_lit in 
   let carry = ref carry_in in 
-  for i = 0 to width - 1 do
+  for i = 0 to w - 1 do
     let (si, ci) = full_adder v1.(i) v2.(i) !carry in 
     sum.(i) <- si; carry := ci  (*progpagate the carry*)
   done;
@@ -503,7 +497,7 @@ let v_div a b =
   quocient
 
 let interpret ast =
-  (*it pains me to erase so much...*)
+  (*disabled but could be useful in the future again*)
   (* to predetermine the width that will be used to build vectors *)
   (* let rec width_of t = match t with
   | Term_var s -> Some (Array.length (Hashtbl.find env s))
@@ -517,11 +511,6 @@ let interpret ast =
     | None, None -> hint (*on the worst case scenario: there will be no hint and the program dies*)
   in *)
 
-  let rec declare_form = function
-    | For_or (a, b) | For_and (a, b) -> declare_form a; declare_form b
-    | For_not f -> declare_form f
-    | For_atom _ | For_distinct _ | For_range _ -> ()
-  in
   
   let rec int_atom = function
     | At_index (t, n) ->
@@ -602,7 +591,6 @@ let interpret ast =
       assert_neq (int_term (Some width) t1) (int_term (Some width) t2)
   | f -> add_clause [int_form f]
   in
-  declare_form ast; (*will update the env*)
   assert_form ast (* encodes what is required to be true *)
   (* add_clause [int_form ast] (*now we can run..*) no we cannot -- removed it because its no longer needed *)
   
