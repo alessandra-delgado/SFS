@@ -1,3 +1,5 @@
+open Format
+
 module Lit = struct 
   type t = int
   let compare = compare
@@ -5,9 +7,6 @@ end
 
 module LitSet = Set.Make(Lit)
 module ClauseSet = Set.Make(LitSet)
-
-type clause = LitSet.t
-type formula = ClauseSet.t
 
 let simplify_formula formula lit =
   let ignore_sat = ClauseSet.filter (fun c -> not (LitSet.mem lit c)) formula in
@@ -56,15 +55,90 @@ let solve f = dpll f []
 let clause lits = LitSet.of_list lits
 let formula clauses = ClauseSet.of_list clauses
 
-let t1 = formula [clause [1; 2]; clause [2; -3; 4]; clause [-1; -2]; clause [-1; -3; -4;]; clause [1]]
-let t2 = formula [clause [1; 2]; clause [-1; 2]; clause [-2; -3]; clause [-2; 3]]
-let run lbl test = 
-  Printf.printf "%s: " lbl;
-  match solve test with
-  | Some assign -> List.iter (Printf.printf "%d ") (List.rev assign); print_newline ()
-  | None -> print_endline "UNSAT"
+
+let parse_formula s = 
+  let n = String.length s in 
+  let pos = ref 0 in 
+  let skip_ws () = (*whitespace*)
+    while !pos < n && begin match s.[!pos] with ' ' | '\n' | '\r' | '\t' -> true | _ -> false end do
+      incr pos
+    done
+  in
+  let peek () = skip_ws (); if !pos < n then Some s.[!pos] else None in
+  let expect c = 
+    skip_ws ();
+    if !pos < n && s.[!pos] = c then incr pos
+    else failwith (Printf.sprintf "expectd '%c' at pos %d, got: %s" c !pos (if !pos < n then String.make 1 s.[!pos] else "EOF"))
+  in
+  let parse_int () = (*could be negative too*)
+    skip_ws ();
+    let start = !pos in 
+    if !pos < n && s.[!pos] = '-' then incr pos;
+    while !pos < n && begin match s.[!pos] with '0'..'9' -> true | _ -> false end do 
+      incr pos 
+    done;
+    let problematic = (String.sub s start (!pos -start)) in
+    try int_of_string problematic
+    with Failure _ -> failwith (Printf.sprintf "bad int %s at position %d" problematic start)
+  in
+  let parse_lit_list () = 
+    expect '[';
+    let lits = ref [] in
+    begin match peek () with 
+    | Some ']' -> ()
+    | _ -> 
+      lits := [parse_int ()];
+      while peek () = Some ',' do
+        expect ',';
+        lits := parse_int () :: !lits
+      done
+    end;
+    expect ']'; 
+    clause (List.rev !lits)
+  in
+  let clauses = ref [] in
+  (*the main thing*)
+  expect '[';
+  begin match peek () with 
+  | Some ']' -> ()
+  | _ -> 
+    clauses := [parse_lit_list ()];
+    while peek () = Some ',' do
+      expect ',';
+      clauses := parse_lit_list () :: !clauses
+    done
+  end;
+  expect ']'; (*but i thought these were the problem?*)
+  formula (List.rev !clauses)
+
+
+let run test = 
+  let fmt_stdout = Format.std_formatter in
+  let fmt_stderr = Format.err_formatter in
+  begin
+    match solve test with
+    | Some assign -> 
+      let assign = List.sort_uniq (fun a b -> compare (abs a) (abs b)) assign in 
+      let substrs = List.map (fun lit -> Printf.sprintf "x%d = %d" (abs lit) (if lit > 0 then 1 else 0)) (assign) in
+      Format.fprintf fmt_stdout "SAT\n"; 
+      let vars_to_print = String.concat ", " substrs in
+      (Format.fprintf fmt_stderr "%s\n" vars_to_print)  (*my only question is if dont-care variables should be displayed too*)
+    | None -> Format.fprintf fmt_stdout "UNSAT\n" 
+  end;
+  Format.pp_print_flush fmt_stdout ();
+  Format.pp_print_flush fmt_stderr ()
 
 let () = 
-  run "teste 1" t1;
-  run "teste 2" t2
-    
+  (*is reading one-line the problem? why do i always seem to be the only one struggling with inputs >:(? SERIOUSLY! *)
+  let _read_all () = 
+    let buf = Buffer.create 1024 in
+    (try
+      while true do 
+        Buffer.add_string buf (input_line stdin);
+        Buffer.add_char buf '\n'
+      done
+    with End_of_file -> ());
+    Buffer.contents buf (*i feel like this isnt even going to work.. or might get stuck depending on how the platform tests it*)
+  in
+  let input = parse_formula (read_line ()) in
+  run input

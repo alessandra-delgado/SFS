@@ -1,0 +1,4 @@
+(executable
+ (public_name bit_blasting)
+ (name main)
+ (libraries bit_blasting))
