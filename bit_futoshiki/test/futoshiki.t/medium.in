@@ -1,0 +1,13 @@
+range(1,5,c00,c01,c02,c03,c04,c10,c11,c12,c13,c14,c20,c21,c22,c23,c24,c30,c31,c32,c33,c34,c40,c41,c42,c43,c44)
+distinct(c00,c01,c02,c03,c04)
+distinct(c10,c11,c12,c13,c14)
+distinct(c20,c21,c22,c23,c24)
+distinct(c30,c31,c32,c33,c34)
+distinct(c40,c41,c42,c43,c44)
+distinct(c00,c10,c20,c30,c40)
+distinct(c01,c11,c21,c31,c41)
+distinct(c02,c12,c22,c32,c42)
+distinct(c03,c13,c23,c33,c43)
+distinct(c04,c14,c24,c34,c44)
+c20 = 3 ∧ c31 = 2 ∧ c34 = 5
+c14 > c04 ∧ c41 > c40 ∧ c13 < c03 ∧ c43 < c42 ∧ c24 > c23 ∧ c13 > c23 ∧ c12 < c22 ∧ c40 > c30 ∧ c22 < c32 ∧ c02 > c01

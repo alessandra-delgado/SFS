@@ -1,3 +1,2 @@
-(test
- (name test_bit_futoshiki)
- (libraries bit_futoshiki))
+(cram
+ (deps %{bin:bit_futoshiki}))
