@@ -5,22 +5,20 @@
 (generate_opam_files true)
 
 (source
- (github username/reponame))
+ (github alessandra-delgado/SFS))
 
-(authors "Author Name <author@example.com>")
+(authors "Alessandra Delgado, Tiago Silva")
 
-(maintainers "Maintainer Name <maintainer@example.com>")
+(maintainers "Alessandra Delgado")
 
-(license LICENSE)
-
-(documentation https://url/to/documentation)
+(license GNU-V3)
 
 (package
  (name bit_futoshiki)
- (synopsis "A short synopsis")
- (description "A longer description")
- (depends ocaml)
- (tags
-  ("add topics" "to describe" your project)))
+ (synopsis
+  "SFS project: Bit-vector formula solver applied to Futoshiki puzzles")
+ (description
+  "A small OCaml solver for formulas over bit-vectors. It reads a formula from standard input, translates it to CNF through bit-blasting and the Tseytin transformation, and solves it with the DPLL algorithm. The input language is extended with distinct and range constraints, which are encoded directly into clauses.")
+ (depends ocaml))
 
 ; See the complete stanza docs at https://dune.readthedocs.io/en/stable/reference/dune-project/index.html

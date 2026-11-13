@@ -62,7 +62,7 @@ let solve f = dpll f []
 let clause lits = LitSet.of_list lits
 let formula clauses = ClauseSet.of_list clauses
 
-(*`i dont know where to leave the new stuff yet ------------------------------------------------- *)
+(* ------------------------------------------------- *)
 
 (*
  * 1. Bit-blasting: Convert bit-vector expressions into Boolean expressions, introducing one Boolean variable for each bit.
@@ -566,7 +566,7 @@ let interpret ast =
     | For_not (f) -> g_not (int_form f)
     | For_atom (a) -> int_atom a
     | For_distinct _ | For_range _ -> failwith "distinct/range are only supported at top level"
-  and assert_form ast =
+  and assert_form ast = (* assert formula *)
   match ast with
   | For_and (a, b) -> assert_form a; assert_form b
   | For_distinct ts ->
@@ -591,7 +591,7 @@ let interpret ast =
       assert_neq (int_term (Some width) t1) (int_term (Some width) t2)
   | f -> add_clause [int_form f]
   in
-  assert_form ast (* encodes what is required to be true *)
+  assert_form ast (* encodes what is required to be true -- ASSERTS THE WHOLE FORMULA. *)
   (* add_clause [int_form ast] (*now we can run..*) no we cannot -- removed it because its no longer needed *)
   
 
