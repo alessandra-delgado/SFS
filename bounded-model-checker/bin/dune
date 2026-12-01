@@ -1,0 +1,4 @@
+(executable
+ (public_name bounded-model-checker)
+ (name main)
+ (libraries bounded_model_checker))
