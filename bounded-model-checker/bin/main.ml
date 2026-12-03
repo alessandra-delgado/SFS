@@ -496,103 +496,6 @@ let v_div a b =
   done;
   quocient
 
-let interpret ast =
-  (*disabled but could be useful in the future again*)
-  (* to predetermine the width that will be used to build vectors *)
-  (* let rec width_of t = match t with
-  | Term_var s -> Some (Array.length (Hashtbl.find env s))
-  | Term_const _ -> None
-  | Term_neg t -> width_of t
-  | Term_op (a, _, b) -> match width_of a with Some w -> Some w | None -> width_of b
-  in
-  let pair_width t1 t2 hint = 
-    match width_of t1, width_of t2 with 
-    | Some w, _ | None, Some w -> Some w
-    | None, None -> hint (*on the worst case scenario: there will be no hint and the program dies*)
-  in *)
-
-  
-  let rec int_atom = function
-    | At_index (t, n) ->
-      let v = int_term (Some width) t in
-      if n < 0 || n >= width then failwith "bit index out of range";
-      v.(n)
-    | At_rel (t1, r, t2) ->
-      (*t1 or t2 could be constants or variables though...*)
-      let v1 = int_term (Some width) t1 in 
-      let v2 = int_term (Some width) t2 in
-      match r with
-        | Rel_eq -> v_eq v1 v2
-        | Rel_lt -> v_lt v1 v2
-        | Rel_gt -> v_lt v2 v1
-
-  and int_term hint ast =  (*returns arrays of literals *)
-    match ast with
-    | Term_var (s) -> 
-      begin match Hashtbl.find_opt env s with 
-      | Some v -> v 
-      | None -> (* failwith (Printf.sprintf "%s was never declared in the scope" s) *)
-          (*create a new one..*)
-          let vec = (Array.init width (fun _ -> fresh ())) in
-          Hashtbl.replace env s vec;
-          vec
-    end 
-    | Term_neg (t) -> Array.map g_not (int_term hint t)
-    | Term_const (c) ->
-      let w = match hint with
-      | Some v -> v
-      | None -> failwith "expected Some hint on the vector size"
-      in
-      create_bit_vec c w
-    | Term_op (t1, o, t2) -> (*t1 and t2 could also be variables *)
-      let v1 = int_term hint t1 in
-      let v2 = int_term hint t2 in
-      check_same_width v1 v2;
-      begin match o with 
-      | Op_and -> Array.map2 g_and v1 v2 
-      | Op_or -> Array.map2 g_or v1 v2
-      | Op_xor -> Array.map2 g_xor v1 v2
-      | Op_add -> v_add v1 v2
-      | Op_sub -> v_sub v1 v2
-      | Op_mul -> v_mul v1 v2
-      | Op_div -> v_div v1 v2
-      | Op_shiftl -> v_shift ~left:true v1 v2
-      | Op_shiftr -> v_shift ~left:false v1 v2
-      end
-  and int_form ast = 
-    match ast with
-    | For_or(f1, f2) -> g_or (int_form f1) (int_form f2)
-    | For_and (f1, f2) -> g_and (int_form f1) (int_form f2)
-    | For_not (f) -> g_not (int_form f)
-    | For_atom (a) -> int_atom a
-    | For_distinct _ | For_range _ -> failwith "distinct/range are only supported at top level"
-  and assert_form ast = (* assert formula *)
-  match ast with
-  | For_and (a, b) -> assert_form a; assert_form b
-  | For_distinct ts ->
-      let vs = Array.of_list (List.map (int_term (Some width)) ts) in
-      let n = Array.length vs in
-      for p = 0 to n - 1 do
-        for q = p + 1 to n - 1 do assert_neq vs.(p) vs.(q) done
-      done
-  | For_range (lo, hi, ts) ->
-      List.iter (fun t ->
-        let v = int_term (Some width) t in
-        (* proíbe cada valor fora de [lo,hi]: 1 cláusula por valor, 0 gates *)
-        for x = 0 to (1 lsl width) - 1 do
-          if x < lo || x > hi then
-            add_clause (List.init width (fun k ->
-              if (x lsr k) land 1 = 1 then -v.(k) else v.(k)))
-        done) ts
-  | For_atom (At_rel (t1, Rel_eq, t2)) ->
-      let v1 = int_term (Some width) t1 and v2 = int_term (Some width) t2 in
-      Array.iter2 (fun a b -> add_clause [-a; b]; add_clause [a; -b]) v1 v2
-  | For_not (For_atom (At_rel (t1, Rel_eq, t2))) ->
-      assert_neq (int_term (Some width) t1) (int_term (Some width) t2)
-  | f -> add_clause [int_form f]
-  in
-  assert_form ast (* encodes what is required to be true -- ASSERTS THE WHOLE FORMULA. *)
-
 (* ----- A03 ------------------------------------------------------------------------------------------------------------------------ *)
 (* args: ./<program> <file.while> <file.prop> --max-bound K *)
 (* so we no longer have global width in the args, and each variable declares its own width -- i wonder how this will affect the previous stuff *)
@@ -644,6 +547,129 @@ let interpret ast =
 
 (* !NOTE: steps 1-3 should run once per program. but  4-6 repeat for each property and each depth k = 1..K, until a counterexample is found. *)
       
+(* ill try not to make changes to the original code (just because i dont want to resubmit it haha, nor break it) *)
+(* i can reuse the term for the property expressions that both while and prop langs use *)
+(* formula also covers the while predicates so ...*)
+
+(* offtopic: i've been wondering... this 'while' language looks an awful lot like fortran*)
+
+
+
+(* env lookup is to find a var in the env -- i put it out of int_term*)
+let env_lookup s = match Hashtbl.find_opt env s with 
+  | Some v -> v 
+  | None -> (* failwith (Printf.sprintf "%s was never declared in the scope" s) *)
+      (*create a new one..*)
+      let vec = (Array.init width (fun _ -> fresh ())) in
+      Hashtbl.replace env s vec;
+      vec 
+
+(* these are now out of interpret because they needed to be visible vvvv*)
+let rec int_term ~lookup hint ast =  (*returns arrays of literals *)
+    match ast with
+    | Term_var (s) -> lookup s
+    | Term_neg (t) -> Array.map g_not (int_term ~lookup hint t)
+    | Term_const (c) ->
+      let w = match hint with
+      | Some v -> v
+      | None -> failwith "expected Some hint on the vector size"
+      in
+      create_bit_vec c w
+    | Term_op (t1, o, t2) -> (*t1 and t2 could also be variables *)
+      let v1 = int_term ~lookup hint t1 in
+      let v2 = int_term ~lookup hint t2 in
+      check_same_width v1 v2;
+      begin match o with 
+      | Op_and -> Array.map2 g_and v1 v2 
+      | Op_or -> Array.map2 g_or v1 v2
+      | Op_xor -> Array.map2 g_xor v1 v2
+      | Op_add -> v_add v1 v2
+      | Op_sub -> v_sub v1 v2
+      | Op_mul -> v_mul v1 v2
+      | Op_div -> v_div v1 v2
+      | Op_shiftl -> v_shift ~left:true v1 v2
+      | Op_shiftr -> v_shift ~left:false v1 v2
+      end
+
+let rec int_atom ~lookup = function
+    | At_index (t, n) ->
+      let v = int_term ~lookup (Some width) t in
+      if n < 0 || n >= width then failwith "bit index out of range";
+      v.(n)
+    | At_rel (t1, r, t2) ->
+      (*t1 or t2 could be constants or variables though...*)
+      let v1 = int_term ~lookup (Some width) t1 in 
+      let v2 = int_term ~lookup (Some width) t2 in
+      match r with
+        | Rel_eq -> v_eq v1 v2
+        | Rel_lt -> v_lt v1 v2
+        | Rel_gt -> v_lt v2 v1
+    
+let rec int_form ~lookup ast = 
+  match ast with
+  | For_or(f1, f2) -> g_or (int_form ~lookup f1) (int_form ~lookup f2)
+  | For_and (f1, f2) -> g_and (int_form ~lookup f1) (int_form ~lookup f2)
+  | For_not (f) -> g_not (int_form ~lookup f)
+  | For_atom (a) -> int_atom ~lookup a
+  | For_distinct _ | For_range _ -> failwith "distinct/range are only supported at top level"
+
+let interpret ast =  
+  let lookup = env_lookup in 
+  let int_term = int_term ~lookup in 
+  let int_form = int_form ~lookup in  (*just so i dont have to change the calls in assert_form*)
+  let rec assert_form ast = (* assert formula *)
+    match ast with
+    | For_and (a, b) -> assert_form a; assert_form b
+    | For_distinct ts ->
+        let vs = Array.of_list (List.map (int_term (Some width)) ts) in
+        let n = Array.length vs in
+        for p = 0 to n - 1 do
+          for q = p + 1 to n - 1 do assert_neq vs.(p) vs.(q) done
+        done
+    | For_range (lo, hi, ts) ->
+        List.iter (fun t ->
+          let v = int_term (Some width) t in
+          (* proíbe cada valor fora de [lo,hi]: 1 cláusula por valor, 0 gates *)
+          for x = 0 to (1 lsl width) - 1 do
+            if x < lo || x > hi then
+              add_clause (List.init width (fun k ->
+                if (x lsr k) land 1 = 1 then -v.(k) else v.(k)))
+          done) ts
+    | For_atom (At_rel (t1, Rel_eq, t2)) ->
+        let v1 = int_term (Some width) t1 and v2 = int_term (Some width) t2 in
+        Array.iter2 (fun a b -> add_clause [-a; b]; add_clause [a; -b]) v1 v2
+    | For_not (For_atom (At_rel (t1, Rel_eq, t2))) ->
+        assert_neq (int_term (Some width) t1) (int_term  (Some width) t2)
+    | f -> add_clause [int_form f]
+  in
+  assert_form ast (* encodes what is required to be true -- ASSERTS THE WHOLE FORMULA. *)
+
+
+type instr = (* these are not covered, but they're needed so i cant really cut corners anymore *)
+  | Skip
+  | Assign of string * term
+  | Nondet of string
+  | If of formula * block * block
+  | While of formula * block
+and stmt = { label : string option; instr : instr } (* because labels are optional -- (label ":")? instruction*)
+and block = stmt list (* a block of statements is not the entire program, yet, because we need to tell what are the declared variables --  statement (";" statement)**)
+
+type decl = { name : string; width : int; init : int } (*"var" identifier ":" width "=" constant ";"*)
+type program = { decls : decl list; body : block } (*declaration* "begin" block "end"*)
+
+
+(*linear temporal logic type*)
+type ltl = 
+  | AtLoc of string
+  | LAtom of atom
+  | LNot of ltl
+  | LAnd of ltl * ltl
+  | X of ltl 
+  | F of ltl
+  | G of ltl
+  | U of ltl * ltl
+  | Halted
+  (*no R here*)
 (* ---------------------------------------------------------------------------------------------------------------------------------- *)
 let _run test = 
   let fmt_stdout = Format.std_formatter in
@@ -696,8 +722,8 @@ let _run test =
   Format.pp_print_flush fmt_stdout ();
   Format.pp_print_flush fmt_stderr ()
 
-let () =
-  let _read_all () = 
+
+let _read_all () = 
     let buf = Buffer.create 1024 in
     (try
       while true do 
@@ -706,7 +732,10 @@ let () =
       done
     with End_of_file -> ());
     Buffer.contents buf 
-  in
+  
+
+let main_a02 () =
+  
 
   (*1 - parse*)
   let _input = parse_bit_vector_expr (ref (tokenize (_read_all ()))) in
@@ -719,3 +748,10 @@ let () =
 
   (*3 - solve*)
   _run !clauses
+
+
+let main_a03 () = failwith "not yet implemented"
+
+let () = 
+  if Array.mem "--max-bound" Sys.argv then main_a03 ()
+  else main_a02 ()
