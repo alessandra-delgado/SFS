@@ -105,239 +105,6 @@ and op =
 | Op_shiftl
 | Op_shiftr
 
-(*2- tokens and tokenizer*)
-type token =
-| TINT of int
-| TIDENT of string | TLBRACK | TRBRACK 
-| TTRUE | TFALSE
-| TNOT | TAND | TOR
-| TSHR | TSHL
-| TTILDE | TLAND | TLOR | TLXOR
-| TADD | TSUB | TMUL | TDIV
-| TEQ | TLT |TGT
-| TLPAREN | TRPAREN
-| TNEWLINE | TEOF
-| TCOMMA
-
-let tokenize s = 
-  let n = String.length s in 
-  let pos = ref 0 in 
-  let tokens = ref [] in
-  let is_digit c = c >= '0' && c <= '9' in
-  let is_alpha c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') in
-  let is_alphanumeric c = is_alpha c || is_digit c in
-  while !pos < n do
-    (*1 - get current char*)
-    let c = s.[!pos] in
-
-    (*i just copied the unicode from the book. If yoda doesnt use them I'll be a little disappointed *)
-    (*2 - map to token *)
-    begin match c with 
-    | ' ' | '\n' | '\t' | '\r' -> ()
-    (*formulas*)
-    | '\194' when !pos + 1 < n && (s.[!pos + 1] = '\172') -> tokens := TNOT :: !tokens (* ¬ *); pos := !pos + 1
-    | '\226' when !pos + 2 < n && (s.[!pos+1] = '\136') && (s.[!pos+2] = '\167') -> tokens := TAND :: !tokens (* ∧ *); pos := !pos + 2
-    | '\226' when !pos + 2 < n && (s.[!pos+1] = '\136') && (s.[!pos+2] = '\168') -> tokens := TOR :: !tokens (* ∨ *); pos := !pos + 2
-    | '(' -> tokens := TLPAREN :: !tokens
-    | ')' -> tokens := TRPAREN :: !tokens
-    (*rel*)
-    | '=' -> tokens := TEQ :: !tokens
-    | '>' when !pos + 1 < n && s.[!pos+1] = '>' -> tokens := TSHR :: !tokens; incr pos
-    | '>' -> tokens := TGT :: !tokens
-    | '<' when !pos + 1 < n && s.[!pos+1] = '<' -> tokens := TSHL :: !tokens; incr pos
-    | '<' -> tokens := TLT :: !tokens
-    (*terms*)
-    | '~' -> tokens := TTILDE :: !tokens
-    | '&' -> tokens := TLAND :: !tokens
-    | '|' -> tokens := TLOR :: !tokens
-    | '+' -> tokens := TADD :: !tokens
-    | '-' -> tokens := TSUB :: !tokens
-    | ',' -> tokens := TCOMMA :: !tokens
-    | '\194' when !pos + 1 < n && s.[!pos+1] = '\183' -> tokens := TMUL :: !tokens; incr pos
-    | '/' -> tokens := TDIV :: !tokens
-    | '\226' when !pos + 2 < n && (s.[!pos+1] = '\138') && (s.[!pos+2] = '\149')  -> tokens := TLXOR :: !tokens (* ⊕ *); pos := !pos + 2
-    | '[' -> tokens := TLBRACK :: !tokens
-    | ']' -> tokens := TRBRACK :: !tokens
-    | c when is_alpha c -> 
-      (*alpha char: *)
-      let start = !pos in
-      while !pos < n && is_alphanumeric s.[!pos] do
-        incr pos
-      done;
-      tokens := TIDENT (String.sub s start (!pos-start)) :: !tokens;
-      decr pos; (*so that we only increment once in the end*)
-    | c when is_digit c ->
-      (*digit*)
-      let start = !pos in
-      while !pos < n && is_digit s.[!pos] do
-        incr pos
-      done;
-      tokens := TINT (int_of_string (String.sub s start (!pos-start))) :: !tokens;
-      decr pos (*so that we only increment once in the end*)
-    | c -> failwith (Printf.sprintf "unexpected char '%c' at pos %d" c !pos)
-    end;
-    (*3 - increment position *)
-    incr pos;
-    done;
-    List.rev (TEOF :: !tokens)
-
-let parse_bit_vector_expr tokens =
-  (* peek the next token, returns that same token*) 
-  let peek () = match !tokens with 
-    | t :: _ -> t
-    | [] -> TEOF
-  in 
-  (* remove head token, return rest *)
-  let advance () = match !tokens with 
-    | _ :: tl -> tokens := tl
-    | [] -> () 
-  in
-  (* expect the next token to be t: if this happens, then advance*)
-  let expect t =
-    if peek () = t then advance ()
-    else failwith "parse error: unexpected token"
-  in
-
-  (*precedence ... follows the ast order for the most part*)
-  let rec parse_formula () =
-    let lhs = ref (parse_and_formula ()) in
-    while peek () = TOR do
-      advance (); 
-      let rhs = parse_and_formula () in 
-      lhs := For_or(!lhs, rhs)
-    done;
-    !lhs
-  and parse_and_formula () =
-    let lhs = ref (parse_not_formula ()) in
-    while peek () = TAND do
-      advance ();
-      let rhs = parse_not_formula () in
-      lhs := For_and (!lhs, rhs)
-    done;
-    !lhs
-  and parse_not_formula () = 
-    match peek () with 
-    | TNOT -> advance (); For_not (parse_not_formula ())
-    | _ -> parse_formula_atom ()
-  and parse_formula_atom () = 
-    match peek () with 
-    | TLPAREN -> 
-      let stash = !tokens in 
-      begin 
-        try 
-          advance ();
-          let f = parse_formula () in
-          expect TRPAREN; 
-          f
-        with Failure _ -> 
-          tokens := stash;
-          parse_atom () (* pretend that nothing happened *)
-      end
-    | TIDENT "distinct" -> 
-      advance (); expect TLPAREN;
-      let ts = ref [parse_or ()] in
-      while peek () = TCOMMA do advance (); ts := parse_or () :: !ts done;
-      expect TRPAREN;
-      For_distinct (List.rev !ts)
-    | TIDENT "range" -> 
-      advance (); expect TLPAREN;
-      let num () = match peek () with TINT n -> advance ();
-      n | _ -> failwith "expected constant" in
-      let lo = num () in expect TCOMMA;
-      let hi = num () in
-      let ts = ref [] in
-      while peek () = TCOMMA do advance (); ts := parse_or () :: !ts done;
-      expect TRPAREN;
-      For_range (lo, hi, List.rev !ts)
-    | _ -> parse_atom ()
-    
-  and parse_atom () =
-    let lhs = parse_or () in
-    match peek () with 
-      | TLBRACK ->
-        advance ();
-        let n = match peek () with TINT n -> advance (); n | _ -> failwith "expected constant" in
-        expect TRBRACK;
-        For_atom (At_index (lhs, n))
-      | TLT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_lt, rhs))
-      | TGT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_gt, rhs))
-      | TEQ -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_eq, rhs))
-      | _ -> failwith ("expected relation")
-  (*some of this is quite repetitive vvv , im pretty sure i could change it*)
-  and parse_or () =
-    let lhs = ref (parse_xor ()) in
-    while peek () = TLOR do
-      advance (); let rhs = parse_xor () in 
-      lhs := Term_op (!lhs,Op_or ,rhs)
-    done;
-    !lhs
-  and parse_xor () =
-    let lhs = ref (parse_and ()) in
-    while peek () = TLXOR do 
-      advance ();
-      let rhs = parse_and () in
-      lhs := Term_op (!lhs,Op_xor ,rhs) 
-    done;
-    !lhs
-  and parse_and () =
-    let lhs = ref (parse_shift ()) in
-    while peek () = TLAND do
-      advance ();
-      let rhs = parse_shift () in
-      lhs := Term_op (!lhs,Op_and ,rhs) 
-    done;
-    !lhs
-  and parse_shift () = 
-    let lhs = ref (parse_add ()) in 
-    while peek () = TSHL || peek () = TSHR do
-      let op = if peek () = TSHL then Op_shiftl else Op_shiftr in 
-      advance ();
-      let rhs = parse_add () in 
-      lhs := Term_op (!lhs, op, rhs)
-    done;
-    !lhs
-  and parse_add () = 
-    let lhs = ref (parse_mul ()) in 
-    while peek () = TADD || peek () = TSUB do
-      let op = if peek () = TADD then Op_add else Op_sub in 
-      advance ();
-      let rhs = parse_mul () in
-      lhs := Term_op (!lhs, op, rhs)
-    done;
-    !lhs
-  and parse_mul () =
-    let lhs = ref (parse_unary ()) in
-    while peek () = TMUL || peek () = TDIV do 
-      let op = if peek () = TMUL then Op_mul else Op_div in 
-      advance ();
-      let rhs = parse_unary () in 
-      lhs := Term_op (!lhs, op, rhs)
-    done;
-    !lhs
-  and parse_unary () =
-    match peek () with
-    | TTILDE -> advance (); Term_neg(parse_unary ())
-    | _ -> parse_tatom ()
-  and parse_tatom () = 
-    match peek () with 
-    | TINT n -> advance (); Term_const n
-    | TIDENT x -> advance (); Term_var x
-    | TLPAREN ->
-        advance ();
-        let e = parse_or () in
-        (*expect there to be a right parenthesis to match the left one after parsing the inside*)
-        expect TRPAREN;
-        e
-    | _ -> failwith "parse error: expected term"
-  in
-  let rec top () = 
-    let f = parse_formula () in
-    if peek () = TEOF then f else For_and (f, top ())
-  in
-  let f = top () in
-  expect TEOF;
-  f
-
 
 (* environment for the variables  k,v = (NAME, BOOL VECTOR) *)
 let env = Hashtbl.create 16
@@ -500,7 +267,7 @@ let v_div a b =
 (* args: ./<program> <file.while> <file.prop> --max-bound K *)
 (* so we no longer have global width in the args, and each variable declares its own width -- i wonder how this will affect the previous stuff *)
 (* 1. Parse <file.while> and check it (labels must be unique, widths must be positive and constants must fit in those widths) 
-      We should also parse <file.prop> after parsing the first onez, and check it (mentioned labels should exist, variables must be declared, constants must fit the variable's width)*)
+      We should also parse <file.prop> after parsing the first one, and check it (mentioned labels should exist, variables must be declared, constants must fit the variable's width)*)
 (* 2. Compile to a control flow graph (CFG):
       . the program counter (pc) holds the location that is about to execute -- i always think of goto targets
     To achieve this:
@@ -551,7 +318,263 @@ let v_div a b =
 (* i can reuse the term for the property expressions that both while and prop langs use *)
 (* formula also covers the while predicates so ...*)
 
-(* offtopic: i've been wondering... this 'while' language looks an awful lot like fortran*)
+(*ive brought the things im chaging down, so i dont keep going up and down the wall text above*)
+
+(* 2*- tokens and tokenizer*)
+type token =
+| TINT of int
+| TIDENT of string | TLBRACK | TRBRACK 
+| TTRUE | TFALSE
+| TNOT | TAND | TOR
+| TSHR | TSHL
+| TTILDE | TLAND | TLOR | TLXOR
+| TADD | TSUB | TMUL | TDIV
+| TEQ | TLT |TGT
+| TLPAREN | TRPAREN
+| TNEWLINE | TEOF
+| TCOMMA
+(* the constructors for a03*)
+| TVAR | TBEGIN | TEND | TIF | TTHEN | TELSE | TWHILE | TDO | TSKIP | TNONDET | TCHECK 
+| TLTLKW | TX | TF | TG | TU | TAT | THALTED
+| TCOLON | TSEMICOLON | TASSIGN
+
+(* i was used to using tables in ocamlex*)
+let no_keywords : (string, token ) Hashtbl.t = Hashtbl.create 1
+let a03_keywords : (string, token) Hashtbl.t = 
+  let h = Hashtbl.create 32 in 
+  List.iter (fun (k,t) -> Hashtbl.add h k t) 
+    ["var", TVAR; "begin", TBEGIN; "end", TEND; "if", TIF; "then", TTHEN;
+      "else", TELSE; "while", TWHILE; "do", TDO; "skip", TSKIP;
+      "nondet", TNONDET; "check", TCHECK; "LTL", TLTLKW;
+      "X", TX; "F", TF; "G", TG; "U", TU; "at", TAT; "halted", THALTED;
+      "not", TNOT; "and", TAND ];
+  h
+
+(*global tokens ref*)
+let tokens = ref []
+
+let tokenize ?(keywords = no_keywords) s = 
+  tokens := [];
+  let n = String.length s in 
+  let pos = ref 0 in 
+  let is_digit c = c >= '0' && c <= '9' in
+  let is_alpha c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') in
+  let is_alphanumeric c = is_alpha c || is_digit c || c = '_' in (* i might want to type things like_this *)
+  while !pos < n do
+    (*1 - get current char*)
+    let c = s.[!pos] in
+
+    (*2 - map to token *)
+    begin match c with 
+    | ' ' | '\n' | '\t' | '\r' -> ()
+    (*formulas*)
+    | '\194' when !pos + 1 < n && (s.[!pos + 1] = '\172') -> tokens := TNOT :: !tokens (* ¬ *); pos := !pos + 1
+    | '\226' when !pos + 2 < n && (s.[!pos+1] = '\136') && (s.[!pos+2] = '\167') -> tokens := TAND :: !tokens (* ∧ *); pos := !pos + 2
+    | '\226' when !pos + 2 < n && (s.[!pos+1] = '\136') && (s.[!pos+2] = '\168') -> tokens := TOR :: !tokens (* ∨ *); pos := !pos + 2
+    | '(' -> tokens := TLPAREN :: !tokens
+    | ')' -> tokens := TRPAREN :: !tokens
+    (*rel*)
+    | '=' -> tokens := TEQ :: !tokens
+    | '>' when !pos + 1 < n && s.[!pos+1] = '>' -> tokens := TSHR :: !tokens; incr pos
+    | '>' -> tokens := TGT :: !tokens
+    | '<' when !pos + 1 < n && s.[!pos+1] = '<' -> tokens := TSHL :: !tokens; incr pos
+    | '<' -> tokens := TLT :: !tokens
+    (*terms*)
+    | '~' -> tokens := TTILDE :: !tokens
+    | '&' -> tokens := TLAND :: !tokens
+    | '|' -> tokens := TLOR :: !tokens
+    | '+' -> tokens := TADD :: !tokens
+    | '-' -> tokens := TSUB :: !tokens
+    | ',' -> tokens := TCOMMA :: !tokens
+    | ':' when !pos + 1 < n && s.[!pos+1] = '=' -> tokens := TASSIGN :: !tokens; incr pos
+    | ':' -> tokens := TCOLON :: !tokens
+    | ';' -> tokens := TSEMICOLON :: !tokens
+    | '\194' when !pos + 1 < n && s.[!pos+1] = '\183' -> tokens := TMUL :: !tokens; incr pos
+    | '/' -> tokens := TDIV :: !tokens
+    | '\226' when !pos + 2 < n && (s.[!pos+1] = '\138') && (s.[!pos+2] = '\149')  -> tokens := TLXOR :: !tokens (* ⊕ *); pos := !pos + 2
+    | '[' -> tokens := TLBRACK :: !tokens
+    | ']' -> tokens := TRBRACK :: !tokens
+    | c when is_alpha c -> 
+      (*alpha char: *)
+      let start = !pos in
+      while !pos < n && is_alphanumeric s.[!pos] do
+        incr pos
+      done;
+      (*keywords are reserved words and must not be confused for identifiers*)
+      let word = String.sub s start (!pos - start) in 
+      tokens := (match Hashtbl.find_opt keywords word with 
+        | Some t -> t 
+        | None -> TIDENT word) :: !tokens;
+      decr pos; (*so that we only increment once in the end*)
+    | c when is_digit c ->
+      (*digit*)
+      let start = !pos in
+      while !pos < n && is_digit s.[!pos] do
+        incr pos
+      done;
+      tokens := TINT (int_of_string (String.sub s start (!pos-start))) :: !tokens;
+      decr pos (*so that we only increment once in the end*)
+    | c -> failwith (Printf.sprintf "unexpected char '%c' at pos %d" c !pos)
+    end;
+    (*3 - increment position *)
+    incr pos;
+    done;
+    tokens := List.rev (TEOF :: !tokens)
+
+(* peek the next token, returns that same token*) 
+let peek () = match !tokens with 
+  | t :: _ -> t
+  | [] -> TEOF
+(* remove head token, return rest *)
+let advance () = match !tokens with 
+  | _ :: tl -> tokens := tl
+  | [] -> () 
+(* expect the next token to be t: if this happens, then advance*)
+let expect t =
+  if peek () = t then advance ()
+  else failwith "parse error: unexpected token"
+
+
+  (*precedence ... follows the ast order for the most part*)
+  let rec parse_formula () =
+    let lhs = ref (parse_and_formula ()) in
+    while peek () = TOR do
+      advance (); 
+      let rhs = parse_and_formula () in 
+      lhs := For_or(!lhs, rhs)
+    done;
+    !lhs
+  and parse_and_formula () =
+    let lhs = ref (parse_not_formula ()) in
+    while peek () = TAND do
+      advance ();
+      let rhs = parse_not_formula () in
+      lhs := For_and (!lhs, rhs)
+    done;
+    !lhs
+  and parse_not_formula () = 
+    match peek () with 
+    | TNOT -> advance (); For_not (parse_not_formula ())
+    | _ -> parse_formula_atom ()
+  and parse_formula_atom () = 
+    match peek () with 
+    | TLPAREN -> 
+      let stash = !tokens in 
+      begin 
+        try 
+          advance ();
+          let f = parse_formula () in
+          expect TRPAREN; 
+          f
+        with Failure _ -> 
+          tokens := stash;
+          parse_atom () (* pretend that nothing happened *)
+      end
+    | TIDENT "distinct" -> 
+      advance (); expect TLPAREN;
+      let ts = ref [parse_or ()] in
+      while peek () = TCOMMA do advance (); ts := parse_or () :: !ts done;
+      expect TRPAREN;
+      For_distinct (List.rev !ts)
+    | TIDENT "range" -> 
+      advance (); expect TLPAREN;
+      let num () = match peek () with TINT n -> advance ();
+      n | _ -> failwith "expected constant" in
+      let lo = num () in expect TCOMMA;
+      let hi = num () in
+      let ts = ref [] in
+      while peek () = TCOMMA do advance (); ts := parse_or () :: !ts done;
+      expect TRPAREN;
+      For_range (lo, hi, List.rev !ts)
+    | _ -> parse_atom ()
+    
+  and parse_atom () =
+    let lhs = parse_or () in
+    match peek () with 
+      | TLBRACK ->
+        advance ();
+        let n = match peek () with TINT n -> advance (); n | _ -> failwith "expected constant" in
+        expect TRBRACK;
+        For_atom (At_index (lhs, n))
+      | TLT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_lt, rhs))
+      | TGT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_gt, rhs))
+      | TEQ -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_eq, rhs))
+      | _ -> failwith ("expected relation")
+  and parse_or () =
+    let lhs = ref (parse_xor ()) in
+    while peek () = TLOR do
+      advance (); let rhs = parse_xor () in 
+      lhs := Term_op (!lhs,Op_or ,rhs)
+    done;
+    !lhs
+  and parse_xor () =
+    let lhs = ref (parse_and ()) in
+    while peek () = TLXOR do 
+      advance ();
+      let rhs = parse_and () in
+      lhs := Term_op (!lhs,Op_xor ,rhs) 
+    done;
+    !lhs
+  and parse_and () =
+    let lhs = ref (parse_shift ()) in
+    while peek () = TLAND do
+      advance ();
+      let rhs = parse_shift () in
+      lhs := Term_op (!lhs,Op_and ,rhs) 
+    done;
+    !lhs
+  and parse_shift () = 
+    let lhs = ref (parse_add ()) in 
+    while peek () = TSHL || peek () = TSHR do
+      let op = if peek () = TSHL then Op_shiftl else Op_shiftr in 
+      advance ();
+      let rhs = parse_add () in 
+      lhs := Term_op (!lhs, op, rhs)
+    done;
+    !lhs
+  and parse_add () = 
+    let lhs = ref (parse_mul ()) in 
+    while peek () = TADD || peek () = TSUB do
+      let op = if peek () = TADD then Op_add else Op_sub in 
+      advance ();
+      let rhs = parse_mul () in
+      lhs := Term_op (!lhs, op, rhs)
+    done;
+    !lhs
+  and parse_mul () =
+    let lhs = ref (parse_unary ()) in
+    while peek () = TMUL || peek () = TDIV do 
+      let op = if peek () = TMUL then Op_mul else Op_div in 
+      advance ();
+      let rhs = parse_unary () in 
+      lhs := Term_op (!lhs, op, rhs)
+    done;
+    !lhs
+  and parse_unary () =
+    match peek () with
+    | TTILDE -> advance (); Term_neg(parse_unary ())
+    | _ -> parse_tatom ()
+  and parse_tatom () = 
+    match peek () with 
+    | TINT n -> advance (); Term_const n
+    | TIDENT x -> advance (); Term_var x
+    | TLPAREN ->
+        advance ();
+        let e = parse_or () in
+        (*expect there to be a right parenthesis to match the left one after parsing the inside*)
+        expect TRPAREN;
+        e
+    | _ -> failwith "parse error: expected term"
+  
+let parse_bit_vector_expr tokens' =
+  tokens := !tokens';
+  let rec top () = 
+    let f = parse_formula () in
+    if peek () = TEOF then f else For_and (f, top ())
+  in
+  let f = top () in
+  expect TEOF;
+  f
 
 
 
@@ -656,8 +679,6 @@ and block = stmt list (* a block of statements is not the entire program, yet, b
 
 type decl = { name : string; width : int; init : int } (*"var" identifier ":" width "=" constant ";"*)
 type program = { decls : decl list; body : block } (*declaration* "begin" block "end"*)
-
-
 (*linear temporal logic type*)
 type ltl = 
   | AtLoc of string
@@ -670,6 +691,89 @@ type ltl =
   | U of ltl * ltl
   | Halted
   (*no R here*)
+
+(*this is used by both .while and .prop parsing*)
+let rec parse_block () = 
+  let stmts = ref [parse_stmt ()] in 
+  while peek () = TSEMICOLON do
+    advance ();
+    stmts := parse_stmt () :: !stmts
+  done;
+  List.rev !stmts
+  and parse_stmt () =
+    let label = match !tokens with 
+    | TIDENT l :: TCOLON :: _ -> advance (); advance (); Some l
+    | _ -> None
+  in 
+  {label; instr = parse_instr ()}
+  and parse_instr () = 
+    match peek () with 
+    | TSKIP -> advance (); Skip
+    | TIF -> advance ();
+      let cond = parse_formula () in 
+      expect TTHEN;
+      let t = parse_block () in
+      expect TELSE;
+      let e = parse_block () in 
+      expect TEND;
+      If (cond, t, e)
+    | TWHILE -> 
+      advance ();
+      let cond = parse_formula () in
+      expect TDO;
+      let block = parse_block () in 
+      expect TEND;
+      While (cond,block)
+    | TIDENT x -> 
+      advance (); expect TASSIGN;
+      if peek () = TNONDET then begin
+        advance (); expect TLPAREN; expect TRPAREN; Nondet x 
+      end else Assign (x, parse_add ())
+    | _ -> failwith "expected instruction"
+
+(*these too*)
+let ident () = match peek () with 
+  | TIDENT s -> advance (); s 
+  | _ -> failwith "expected identifier"
+
+let num () = match peek () with 
+  | TINT s -> advance (); s 
+  | _ -> failwith "expected number"
+
+(* only used for parsing .while *)
+let parse_program () : program = 
+
+  let decls = ref [] in 
+  while peek () = TVAR do
+    advance ();
+    let name = ident () in  
+    expect TCOLON;
+    let width = num () in
+    expect TEQ;
+    let init = num () in 
+    expect TSEMICOLON;
+    decls := {name; width; init} :: !decls
+  done;
+  expect TBEGIN;
+  let body = parse_block () in 
+  expect TEND;
+  expect TEOF;
+  {decls = List.rev !decls; body}
+
+(*only used for parsing .prop ltl*)
+let rec parse_ltl () = 
+  let lhs = ref (parse_ltl_until ()) in
+  failwith "todo"
+  and parse_ltl_until () = 
+    failwith "todo"
+  and parse_ltl_unary () = 
+    failwith "todo"
+  and parse_ltl_atom () = 
+    failwith "todo"
+  and parse_ltl_relation () = 
+    failwith "todo"
+
+
 (* ---------------------------------------------------------------------------------------------------------------------------------- *)
 let _run test = 
   let fmt_stdout = Format.std_formatter in
@@ -738,7 +842,8 @@ let main_a02 () =
   
 
   (*1 - parse*)
-  let _input = parse_bit_vector_expr (ref (tokenize (_read_all ()))) in
+  tokenize (_read_all ());
+  let _input = parse_bit_vector_expr tokens in
 
   (*2 - "interpret" *)
   interpret _input;
@@ -750,7 +855,10 @@ let main_a02 () =
   _run !clauses
 
 
-let main_a03 () = failwith "not yet implemented"
+let main_a03 () = 
+  tokenize ~keywords:a03_keywords (_read_all ());
+  let prog = parse_program () in
+  ignore prog
 
 let () = 
   if Array.mem "--max-bound" Sys.argv then main_a03 ()
