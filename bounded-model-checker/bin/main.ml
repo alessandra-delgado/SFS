@@ -829,7 +829,44 @@ and count_stmt s = match s.instr with
   | If (_, t, e) -> 1 + count_block t + count_block e
   | While (_, b) -> 1 + count_block b
   | _ -> 1
-(*next is compiling...*)
+
+let compile prog = 
+  let halt = count_block prog.body in (*halt location*)
+  let rules = Array.make (halt + 1) RHalt in (* all rules array *)
+  let labels = Hashtbl.create 16 in (*label,location*)
+  let rec compile_block block start k =
+    match block with  
+    | [] -> ()
+    | s :: r -> 
+      let next = start + count_stmt s in 
+      compile_statement s start (if r = [] then k else next);
+      compile_block r next k
+  and compile_statement state loc succ = 
+    begin 
+      match state.label with
+      | Some l -> 
+        if Hashtbl.mem labels l then 
+          failwith ("duplicate label " ^ l)
+        else Hashtbl.add labels l loc
+      | None -> ()
+    end;
+    match state.instr with 
+    | Skip -> rules.(loc) <- RSkip succ 
+    | Assign (x,e)-> rules.(loc) <- RAssign (x, e, succ)
+    | Nondet x -> rules.(loc) <- RNondet (x, succ)
+    | If (c, t, e) ->
+      let t_start = loc + 1 in
+      let e_start = t_start + count_block t in
+      rules.(loc) <- RBranch (c, t_start, e_start);
+      compile_block t t_start e_start;
+      compile_block e e_start (e_start + count_block e)
+    | While (c, b) -> 
+      rules.(loc) <- RBranch (c, loc + 1, succ);
+      compile_block b loc (count_block b)
+  in
+  compile_block prog.body 0 halt;
+  (rules, labels, halt) 
+
 
 (* ---------------------------------------------------------------------------------------------------------------------------------- *)
 let _run test = 
