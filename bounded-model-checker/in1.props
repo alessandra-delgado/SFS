@@ -1,0 +1,5 @@
+check LTL G (x < 4);
+check LTL F halted;
+check LTL (x < 3) U halted;
+check LTL (x < 3) U (X halted);
+check LTL F at(increment);

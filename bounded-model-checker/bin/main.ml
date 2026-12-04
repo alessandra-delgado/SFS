@@ -763,16 +763,73 @@ let parse_program () : program =
 (*only used for parsing .prop ltl*)
 let rec parse_ltl () = 
   let lhs = ref (parse_ltl_until ()) in
-  failwith "todo"
+  while peek () = TAND do
+    advance ();
+    lhs := LAnd (!lhs, parse_ltl_until ()) (*and is left associative*)
+  done;
+  !lhs
   and parse_ltl_until () = 
-    failwith "todo"
+    let lhs = parse_ltl_unary () in 
+    if peek () = TU then 
+      (advance (); U (lhs, parse_ltl_until ())) 
+    else lhs (* U is right associative*)
   and parse_ltl_unary () = 
-    failwith "todo"
+    match peek () with 
+    | TNOT -> advance (); LNot (parse_ltl_unary ())
+    | TX -> advance (); X (parse_ltl_unary ())
+    | TF -> advance (); F (parse_ltl_unary ())
+    | TG -> advance (); G (parse_ltl_unary ())
+    | _ -> parse_ltl_atom ()
   and parse_ltl_atom () = 
-    failwith "todo"
+    match peek () with 
+    | THALTED -> 
+      advance (); 
+      Halted
+    | TAT -> 
+      advance (); 
+      expect TLPAREN; let l = ident () in expect TRPAREN; AtLoc l
+    | TLPAREN -> 
+      let stash = !tokens in 
+      begin try 
+        advance ();
+        let f = parse_ltl () in
+        expect TRPAREN; f
+      with Failure _ -> tokens := stash; parse_ltl_relation () (*parenthesis backtrack*)
+    end
+    | _ -> parse_ltl_relation ()
   and parse_ltl_relation () = 
-    failwith "todo"
+    (*we may reuse parse_atom*)
+    match parse_atom () with 
+    | For_atom a -> LAtom a 
+    | _ -> failwith "expected a relation"
+   
 
+let parse_props () : ltl list = 
+  let checks = ref [] in 
+  while peek () = TCHECK do
+    advance (); expect TLTLKW;
+    checks := parse_ltl () :: !checks;
+    expect TSEMICOLON
+  done;
+  if !checks = [] then
+    failwith "expected at least one check";
+  expect TEOF;
+  List.rev !checks
+
+(* --2 -----------------*)
+type rule = 
+  | RAssign of string * term * int (* x := e, successor *)
+  | RNondet of string * int
+  | RSkip of int 
+  | RBranch of formula * int * int (* cond, then/body start, else/exit *)
+  | RHalt
+
+let rec count_block b = List.fold_left (fun a s -> a + count_stmt s) 0 b
+and count_stmt s = match s.instr with
+  | If (_, t, e) -> 1 + count_block t + count_block e
+  | While (_, b) -> 1 + count_block b
+  | _ -> 1
+(*next is compiling...*)
 
 (* ---------------------------------------------------------------------------------------------------------------------------------- *)
 let _run test = 
@@ -854,11 +911,18 @@ let main_a02 () =
   (*3 - solve*)
   _run !clauses
 
+let read_file path =
+  let ic = open_in path in
+  let s = really_input_string ic (in_channel_length ic) in
+  close_in ic; s
 
 let main_a03 () = 
-  tokenize ~keywords:a03_keywords (_read_all ());
+  tokenize ~keywords:a03_keywords (read_file Sys.argv.(1));
   let prog = parse_program () in
-  ignore prog
+  tokenize ~keywords:a03_keywords (read_file Sys.argv.(2));
+  let props = parse_props () in
+  ignore prog;
+  ignore props
 
 let () = 
   if Array.mem "--max-bound" Sys.argv then main_a03 ()
