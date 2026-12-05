@@ -833,15 +833,15 @@ and count_stmt s = match s.instr with
 let compile prog = 
   let halt = count_block prog.body in (*halt location*)
   let rules = Array.make (halt + 1) RHalt in (* all rules array *)
-  let labels = Hashtbl.create 16 in (*label,location*)
+  let labels = Hashtbl.create 16 in (* (label,location) table*)
   let rec compile_block block start k =
     match block with  
     | [] -> ()
     | s :: r -> 
       let next = start + count_stmt s in 
-      compile_statement s start (if r = [] then k else next);
+      compile_statement s start (if r = [] then k else next); 
       compile_block r next k
-  and compile_statement state loc succ = 
+  and compile_statement state loc succ = (*succ is succ loc*)
     begin 
       match state.label with
       | Some l -> 
@@ -857,16 +857,98 @@ let compile prog =
     | If (c, t, e) ->
       let t_start = loc + 1 in
       let e_start = t_start + count_block t in
-      rules.(loc) <- RBranch (c, t_start, e_start);
-      compile_block t t_start e_start;
-      compile_block e e_start (e_start + count_block e)
+      (*if there is no then block, jump to succ, if there is no else block jump to succ*)
+      rules.(loc) <- RBranch (c, 
+                             (if t = [] then succ else t_start), (*then*)
+                             (if e = [] then succ else e_start)); (*else*)
+      compile_block t t_start succ;
+      compile_block e e_start succ;
     | While (c, b) -> 
       rules.(loc) <- RBranch (c, loc + 1, succ);
-      compile_block b loc (count_block b)
+      compile_block b (loc + 1) succ
   in
   compile_block prog.body 0 halt;
   (rules, labels, halt) 
 
+(* 3. --------- *)
+(* now we start building the formulas.. *)
+type state = { pc : int array; vars : (string, int array) Hashtbl.t }
+
+let pc_width nlocs = (* ceils(log2 n locs), at least 1 *)
+  let rec go b = if 1 lsl b >= nlocs then b else go (b + 1) in 
+  max 1 (go 0)
+
+let fresh_state prog nlocs = 
+  let vars = Hashtbl.create 16 in (* (var name, location) table*)
+  List.iter (fun d ->
+    Hashtbl.replace vars d.name (Array.init d.width (fun _ -> fresh ()))) prog.decls;
+  { pc = Array.init (pc_width nlocs) (fun _ -> fresh ()); vars } 
+
+let lookup_in s name =
+  match Hashtbl.find_opt s.vars name with
+  | Some v -> v
+  | None -> failwith ("undeclared variable " ^ name)
+
+(* to assign pc == loc *)
+let pc_is s loc = v_eq s.pc (create_bit_vec loc (Array.length s.pc))
+
+(* every variable except [except] keeps its value from s to s' *)
+let unchanged ?except s s' =
+  Hashtbl.fold (fun name v acc ->
+    if Some name = except then acc
+    else g_and acc (v_eq v (lookup_in s' name)))
+    s.vars true_lit
+
+(* literal that is true iff rule holds between s and s' *)
+let rule_lit halt s s' rule =
+  let lookup = lookup_in s in
+
+  match rule with
+  | RSkip succ ->
+    (* pc' = succ and all vars unchanged from s to s' *)
+    g_and (pc_is s' succ) (unchanged s s') 
+
+  | RAssign (x, e, succ) ->
+    (* evaluate e over s with hint = width of x, then
+    pc' = succ  /\  x' == e  /\  others unchanged *)
+    let vx' = lookup_in s' x in
+    let w = Array.length vx' in
+    let ve = int_term ~lookup (Some w) e in
+    g_and (pc_is s' succ) (g_and (v_eq vx' ve) (unchanged ~except:x s s'))
+
+  | RNondet (x, succ) ->
+    (* like assign, but without constraining x' *)
+    g_and (pc_is s' succ) (unchanged ~except:x s s')
+  | RBranch (c, t, e) ->
+    (* cl = int_form ~lookup c (over s); 
+       pc' = if cl then t else e  (g_mux?)  /\  all unchanged *)
+    let cl = int_form ~lookup c in
+    let pc_then = pc_is s' t in 
+    let pc_else = pc_is s' e in
+    g_and (g_mux cl pc_then pc_else) (unchanged s' s')
+
+  | RHalt ->
+    (* pc' = halt, all unchanged *)
+    g_and (pc_is s' halt) (unchanged s s')
+
+let init_lit prog s =
+  (* pc == 0 /\ for each decl: var == create_bit_vec d.init d.width *)
+  List.fold_left 
+  (fun acc d -> 
+    g_and acc (v_eq (lookup_in s d.name) (create_bit_vec d.init d.width)))
+  (pc_is s 0)
+  prog.decls 
+
+let trans_lit rules s s' =
+  (* for each L: (pc == L) -> rule_L  ==  g_or (-(pc_is s L)) (rule_lit s s' rules.(L)) *)
+  (* big_and over a mapped Array *)
+  let halt = Array.length rules - 1 in 
+  big_and (Array.mapi (fun lit rule -> g_or (-(pc_is s lit)) (rule_lit halt s s' rule)) rules)
+  
+let valid_lit halt s =
+  (* pc <= halt  ==  pc < halt \/ pc == halt *)
+  let h = create_bit_vec halt (Array.length s.pc) in 
+  g_not (v_lt h s.pc)
 
 (* ---------------------------------------------------------------------------------------------------------------------------------- *)
 let _run test = 
