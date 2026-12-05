@@ -1,0 +1,7 @@
+var x:3 = 0;
+var x:5 = 0;
+begin
+  loop: while x < 3 do
+    increment: x := x + 1
+  end
+end
