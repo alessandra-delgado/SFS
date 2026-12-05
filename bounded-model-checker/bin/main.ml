@@ -587,6 +587,18 @@ let env_lookup s = match Hashtbl.find_opt env s with
       Hashtbl.replace env s vec;
       vec 
 
+let rec width_of ~lookup = function
+  | Term_var s -> Some (Array.length (lookup s))
+  | Term_const _ -> None
+  | Term_neg t -> width_of ~lookup t
+  | Term_op (a, _, b) ->
+      (match width_of ~lookup a with Some w -> Some w | None -> width_of ~lookup b)
+
+let pair_width ~lookup t1 t2 =
+  match width_of ~lookup t1, width_of ~lookup t2 with
+  | Some w, _ | None, Some w -> Some w
+  | None, None -> Some width   
+
 (* these are now out of interpret because they needed to be visible vvvv*)
 let rec int_term ~lookup hint ast =  (*returns arrays of literals *)
     match ast with
@@ -616,13 +628,15 @@ let rec int_term ~lookup hint ast =  (*returns arrays of literals *)
 
 let rec int_atom ~lookup = function
     | At_index (t, n) ->
-      let v = int_term ~lookup (Some width) t in
-      if n < 0 || n >= width then failwith "bit index out of range";
+      let w = width_of ~lookup t in
+      let v = int_term ~lookup w t in
+      if n < 0 || n >= (Option.get w) then failwith "bit index out of range";
       v.(n)
     | At_rel (t1, r, t2) ->
       (*t1 or t2 could be constants or variables though...*)
-      let v1 = int_term ~lookup (Some width) t1 in 
-      let v2 = int_term ~lookup (Some width) t2 in
+      let w = pair_width ~lookup t1 t2 in 
+      let v1 = int_term ~lookup w t1 in 
+      let v2 = int_term ~lookup w t2 in
       match r with
         | Rel_eq -> v_eq v1 v2
         | Rel_lt -> v_lt v1 v2
@@ -685,12 +699,13 @@ type ltl =
   | LAtom of atom
   | LNot of ltl
   | LAnd of ltl * ltl
+  | LOr of ltl * ltl
   | X of ltl 
   | F of ltl
   | G of ltl
   | U of ltl * ltl
+  | R of ltl * ltl
   | Halted
-  (*no R here*)
 
 (*this is used by both .while and .prop parsing*)
 let rec parse_block () = 
@@ -816,6 +831,26 @@ let parse_props () : ltl list =
   expect TEOF;
   List.rev !checks
 
+
+(* check duplicates, width must be >= 1, and if initial values fit *)
+let check_decls prog =
+  let seen = Hashtbl.create 16 in
+  List.iter (fun d ->
+    if Hashtbl.mem seen d.name then failwith ("duplicate variable " ^ d.name);
+    if d.width < 1 then failwith ("variable " ^ d.name ^ ": width must be positive");
+    if d.init < 0 || (d.width < 62 && d.init >= 1 lsl d.width) then
+      failwith ("variable " ^ d.name ^ ": initial value does not fit");
+    Hashtbl.add seen d.name ()) prog.decls
+
+(*labels in props files must exist*)
+let rec check_labels labels = function
+  | AtLoc l -> if not (Hashtbl.mem labels l) then failwith ("unknown label " ^ l)
+  | Halted | LAtom _ -> ()
+  | LNot g | X g | F g | G g -> check_labels labels g
+  | LAnd (a, b) | LOr (a, b) | U (a, b) | R (a, b) ->
+      check_labels labels a; check_labels labels b
+
+
 (* --2 -----------------*)
 type rule = 
   | RAssign of string * term * int (* x := e, successor *)
@@ -865,20 +900,20 @@ let compile prog =
       compile_block e e_start succ;
     | While (c, b) -> 
       rules.(loc) <- RBranch (c, loc + 1, succ);
-      compile_block b (loc + 1) succ
+      compile_block b (loc + 1) loc (* the last body statement should loop back to the while *)
   in
   compile_block prog.body 0 halt;
   (rules, labels, halt) 
 
 (* 3. --------- *)
-(* now we start building the formulas.. *)
+(* now we start building the formulas.. lots of helpers*)
 type state = { pc : int array; vars : (string, int array) Hashtbl.t }
 
 let pc_width nlocs = (* ceils(log2 n locs), at least 1 *)
   let rec go b = if 1 lsl b >= nlocs then b else go (b + 1) in 
   max 1 (go 0)
 
-let fresh_state prog nlocs = 
+let fresh_state prog nlocs = (* nothing is constrained yet *)
   let vars = Hashtbl.create 16 in (* (var name, location) table*)
   List.iter (fun d ->
     Hashtbl.replace vars d.name (Array.init d.width (fun _ -> fresh ()))) prog.decls;
@@ -925,7 +960,7 @@ let rule_lit halt s s' rule =
     let cl = int_form ~lookup c in
     let pc_then = pc_is s' t in 
     let pc_else = pc_is s' e in
-    g_and (g_mux cl pc_then pc_else) (unchanged s' s')
+    g_and (g_mux cl pc_then pc_else) (unchanged s s')
 
   | RHalt ->
     (* pc' = halt, all unchanged *)
@@ -949,6 +984,173 @@ let valid_lit halt s =
   (* pc <= halt  ==  pc < halt \/ pc == halt *)
   let h = create_bit_vec halt (Array.length s.pc) in 
   g_not (v_lt h s.pc)
+
+(* 4. now the rolling part *)
+(* until max bound* *)
+type unrolling = {
+  k : int;
+  states : state array;        (* s_0 .. s_k *)
+  loops : int array;           (* loops.(l), l = 1..k : "the path loops back at l"; index 0 unused *)
+}
+
+(* true iff s and s' agree on pc and on every variable *)
+let state_eq s s' : int = 
+  (* big_and of v_eq over pc and each variable *)
+  (* let pc_eq = v_eq s.pc s'.pc in
+  let var_eqs = Hashtbl.fold (fun name var acc -> (v_eq (lookup_in s' name) var) :: acc) s.vars [] in
+  big_and (Array.of_list (pc_eq :: var_eqs)) *)
+  g_and (v_eq s.pc s'.pc) (unchanged s s') (*another way to do it, since unchanged already did the vars equal part*)
+
+let state_bits s : int list = (* returns all vars as bits, and its one continuous array of literals*)
+  Array.to_list s.pc @ Hashtbl.fold (fun _ v acc -> Array.to_list v @ acc) s.vars []
+
+let unroll prog rules k : unrolling =
+  let nlocs = Array.length rules in
+  let halt = nlocs - 1 in
+  let states = Array.init (k + 1) (fun _ -> fresh_state prog nlocs) in
+  let loops = Array.make (k + 1) 0 in
+  (* A) init(s0): assert init_lit on states.(0) *)
+  add_clause [init_lit prog states.(0)];
+  (* B) T(s0,s1) & ... & T(sk-1, sk): for i = 0 .. k-1, assert trans_lit rules states.(i) states.(i+1) *)
+  for i = 0 to k-1 do 
+    add_clause [trans_lit rules states.(i) states.(i+1)]
+  done;
+  (* C) for i = 0 .. k,   assert valid_lit halt states.(i) *)
+  for i = 0 to k-1 do 
+    add_clause [valid_lit halt states.(i)]
+  done;
+  (* D) loop constraints: for l = 1 .. k: loops.(l) <- fresh ();
+        loops.(l) -> state_eq states.(l-1) states.(k)   (a clause, not a gate) *)
+  for l = 1 to k do
+    loops.(l) <- fresh ();
+    add_clause [-loops.(l); state_eq states.(l-1) states.(k)]
+  done;
+  (* E) at most one loops.(l) is true: for every pair a < b, [-loops.(a); -loops.(b)] *)
+  for a = 1 to k do
+    for b = a + 1 to k do 
+      add_clause [-loops.(a); -loops.(b)]
+    done
+  done;
+  { k; states; loops }
+  
+(* 5, nnf, encoding, then check*)
+let rec nnf neg f = 
+  match f with 
+  | AtLoc _ | Halted | LAtom _ -> if neg then LNot f else f
+  | LNot g -> nnf (not neg) g
+  | LAnd (a, b) -> if neg then LOr (nnf true a, nnf true b) else LAnd (nnf false a, nnf false b)
+  | LOr (a, b)  -> if neg then LAnd (nnf true a, nnf true b) else LOr (nnf false a, nnf false b)
+  | X g -> X (nnf neg g)
+  | F g -> if neg then G (nnf true g) else F (nnf false g)
+  | G g -> if neg then F (nnf true g) else G (nnf false g)
+  | U (a, b) -> if neg then R (nnf true a, nnf true b) else U (nnf false a, nnf false b)
+  | R (a, b) -> if neg then U (nnf true a, nnf true b) else R (nnf false a, nnf false b)
+
+let range lo hi f = Array.init (max 0 (hi - lo + 1)) (fun d -> f (lo + d))  (* empty if hi < lo *)
+let big_or lits = Array.fold_left g_or false_lit lits
+
+let encode u labels halt phi =
+  let k = u.k in
+  let rec enc loop f i =
+    let s = u.states.(i) in
+    let at j g = enc loop g j in (* g holds at position j *)
+    match f with
+    | AtLoc l -> pc_is s (Hashtbl.find labels l)
+    | Halted -> pc_is s halt
+    | LAtom a -> int_atom ~lookup:(lookup_in s) a
+    | LNot g -> g_not (at i g)                 (* in NNF, g is always an atom *)
+    | LAnd (a, b) -> g_and (at i a) (at i b)
+    | LOr (a, b) -> g_or (at i a) (at i b)
+    | X g ->
+        if i < k then at (i + 1) g
+        else (match loop with Some l -> at l g | None -> false_lit)
+    | F g ->
+        let lo = (match loop with Some l -> min i l | None -> i) in
+        big_or (range lo k (fun j -> at j g))
+        | G g ->
+        (match loop with
+         | None -> false_lit
+         | Some l -> big_and (range (min i l) k (fun j -> at j g)))
+    | U (a, b) ->
+        (* b holds at some j >= i, and a holds at every position from i to j-1 *)
+        let direct = big_or (range i k (fun j ->
+            g_and (at j b) (big_and (range i (j - 1) (fun n -> at n a))))) in
+        (match loop with
+         | None -> direct
+         | Some l ->
+             (* wrap-around: b at some j in l..i-1, a from i..k and from l..j-1 *)
+             let wrap = big_or (range l (i - 1) (fun j ->
+                 g_and (at j b)
+                   (g_and (big_and (range i k (fun n -> at n a)))
+                          (big_and (range l (j - 1) (fun n -> at n a)))))) in
+             g_or direct wrap)
+    | R (a, b) ->
+        let direct = big_or (range i k (fun j ->
+            g_and (at j a) (big_and (range i j (fun n -> at n b))))) in
+        (match loop with
+         | None -> direct
+         | Some l ->
+             let forever = big_and (range (min i l) k (fun j -> at j b)) in
+             let wrap = big_or (range l (i - 1) (fun j ->
+                 g_and (at j a)
+                   (g_and (big_and (range i k (fun n -> at n b)))
+                          (big_and (range l j (fun n -> at n b)))))) in
+             g_or direct (g_or forever wrap))
+  in
+  let looped = Array.init k (fun j ->
+    let l = j + 1 in g_and u.loops.(l) (enc (Some l) phi 0)) in
+  Array.fold_left g_or (enc None phi 0) looped
+
+
+let check prog (rules, labels, halt) props max_k =
+  let pc_namer labels halt =
+    let rev = Hashtbl.create 16 in
+    Hashtbl.iter (fun l loc -> Hashtbl.replace rev loc l) labels;
+    fun loc ->
+      match Hashtbl.find_opt rev loc with
+      | Some l -> l
+      | None -> if loc = halt then "halt" else string_of_int loc 
+  in
+  let name_of = pc_namer labels halt in
+  let base_clauses = !clauses and base_index = !index in
+  List.iter (fun phi ->
+    let not_phi = nnf true phi in 
+    let rec go k =
+      if k > max_k then Format.printf "LTL NO COUNTEREXAMPLE UP TO %d@\n" max_k
+      else begin
+        clauses := base_clauses; index := base_index;      (* fresh formula per (property, k) *)
+        let u = unroll prog rules k in
+        decision_vars := List.concat_map state_bits (Array.to_list u.states)
+                         @ Array.to_list (Array.sub u.loops 1 u.k);
+        (* the literal for "not phi holds at position 0"*)
+        add_clause [encode u labels halt (not_phi)];
+        (* step 6: solve and decode *)
+        begin match solve !clauses with
+        | None -> go (k+1)
+        | Some assign ->
+            let assigned = LitSet.of_list assign in
+            let value bits =
+              let v = ref 0 in
+              Array.iteri (fun i b -> if LitSet.mem b assigned then v := !v lor (1 lsl i)) bits;
+              !v
+            in
+            Format.printf "LTL COUNTEREXAMPLE@.";
+            Array.iteri (fun i s ->
+              Format.eprintf "t=%d pc=%s" i (name_of (value s.pc));
+              let names = List.sort compare (Hashtbl.fold (fun n _ acc -> n :: acc) s.vars []) in
+              List.iter (fun n -> Format.eprintf " %s=%d" n (value (Hashtbl.find s.vars n))) names;
+              Format.eprintf "@.") u.states;
+            for l = 1 to u.k do
+              if LitSet.mem u.loops.(l) assigned then
+                Format.eprintf "loops back to state %d@." l
+            done
+        end
+      end
+    in go 1) props
+
+
+
+
 
 (* ---------------------------------------------------------------------------------------------------------------------------------- *)
 let _run test = 
@@ -1038,11 +1240,15 @@ let read_file path =
 let main_a03 () = 
   tokenize ~keywords:a03_keywords (read_file Sys.argv.(1));
   let prog = parse_program () in
+  check_decls prog;
+  let (rules, labels, halt) = compile prog in 
   tokenize ~keywords:a03_keywords (read_file Sys.argv.(2));
   let props = parse_props () in
-  ignore prog;
-  ignore props
+  List.iter (check_labels labels) props;
+  let k = int_of_string Sys.argv.(4) in (* because argv: prog, .while, .prop, --max-bound, k *)
+  check prog (rules, labels, halt) props k
 
 let () = 
-  if Array.mem "--max-bound" Sys.argv then main_a03 ()
-  else main_a02 ()
+  try
+    if Array.mem "--max-bound" Sys.argv then main_a03 () else main_a02 ()
+  with Failure msg | Sys_error msg -> prerr_endline ("error: " ^ msg); exit 1
