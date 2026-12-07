@@ -1,0 +1,5 @@
+var x:3 = 0;
+begin
+  x := nondet();
+  if x < 4 then skip else x := 0 end
+end
