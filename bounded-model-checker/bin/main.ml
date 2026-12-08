@@ -306,17 +306,26 @@ let v_div a b =
       the encoding would give a literal psi_0, that means that psi holds at pos 0. 
        - If we assert it together with (4), then we are asking the solver for an execution that satisfies (not phi) and if it is found then this execution is the counterexample.
       for exmaple phi = G (x < 4), psi = at some point x >= 4
+       the papers trick is not to reencode psi for every loop. so instead:
+       - every subformula f gets one literal per position i = 0 .. k (val_f at i), and we do it backwards, from k down to 0, because X, U and R at i look at i+1 . these literals should be memoised (? is that the workd) so that a subformula is never encoded twice
+       - the annoying part s position k+1, which doesnt exist. if loop l is selected then s_k goes back to s_l, so -> what happens at k+1 actually happens at l. wrap p = (l1 and p.(1)) or (l2 and p.(2)) or .... and if no selector is true then wrap is false (finite prefix)
+        - atoms: just look at the state i (pc == location, or evaluate the comparison over the vars of s_i). not is only  on atoms thanks to nnf
+        - X g: val.(i) = g(i+1), and at k it is wrap g
+        - U (a,b) : val.(i) = b.(i) or (a.(i) and val.(i+1)) = "b now, or a now and U later". at k the later will be a wrap but it catnt just be wrap of val itself, because that would be circular, and U could be true by looping forever without b ever happening. we make an aux going backwrads with aux.(k+1) = false : aux.(i) = b.(i) or a.(i) and aux.(i+1) and use wrap aux at k. being false at the start means b will have to show up inside the loop
+        - R (a,b): val.(i) = b.(i) and (a.(i) or val.(i+1)). this is another aux but at k+1 it is true, meaning that b can hold forever)
+        - F g is (true U g) and G g is (false R g), so no extra cases are made.
+        - at the end, we assert val_psi.(0) and thats the psi_0 . if a selector is true it means psi holds in the lasso s_0...s_k with s_k -> s_l. if none is true it means the finite prefix is enough for psi to hold no matter how it continues (not that the program died)...
+       the loop selectores are already inside the wraps so no need for "or over l of (l_l and psi encoded with loop l)"
+      
 *)
 
 (* 6. Solve and decode, with the formula and constraints gotten from the previous steps:
       SAT   -> read pc and variables of each state from the model, print LTL COUNTEREAMPLE to stdout and the trace to stderr, and stop for the given property
       UNSAT -> try k+1; after K print LTL NO COUNTEREXAMPLE UP TO K*)
 
-(* !NOTE: steps 1-3 should run once per program. but  4-6 repeat for each property and each depth k = 1..K, until a counterexample is found. *)
-      
-(* ill try not to make changes to the original code (just because i dont want to resubmit it haha, nor break it) *)
-(* i can reuse the term for the property expressions that both while and prop langs use *)
-(* formula also covers the while predicates so ...*)
+(* !NOTE: steps 1-3 should run once per program. but  4-6 repeat for each property and each depth k = 0..K, until a counterexample is found. *)
+
+
 
 (*ive brought the things im chaging down, so i dont keep going up and down the wall text above*)
 
@@ -436,14 +445,14 @@ let expect t =
 
 
   (*precedence ... follows the ast order for the most part*)
-  let rec parse_formula () =
-    let lhs = ref (parse_and_formula ()) in
-    while peek () = TOR do
-      advance (); 
-      let rhs = parse_and_formula () in 
-      lhs := For_or(!lhs, rhs)
-    done;
-    !lhs
+let rec parse_formula () =
+  let lhs = ref (parse_and_formula ()) in
+  while peek () = TOR do
+    advance (); 
+    let rhs = parse_and_formula () in 
+    lhs := For_or(!lhs, rhs)
+  done;
+  !lhs
   and parse_and_formula () =
     let lhs = ref (parse_not_formula ()) in
     while peek () = TAND do
@@ -456,116 +465,116 @@ let expect t =
     match peek () with 
     | TNOT -> advance (); For_not (parse_not_formula ())
     | _ -> parse_formula_atom ()
-  and parse_formula_atom () = 
-    match peek () with 
-    | TLPAREN -> 
-      let stash = !tokens in 
-      begin 
-        try 
-          advance ();
-          let f = parse_formula () in
-          expect TRPAREN; 
-          f
-        with Failure _ -> 
-          tokens := stash;
-          parse_atom () (* pretend that nothing happened *)
-      end
-    | TIDENT "distinct" -> 
-      advance (); expect TLPAREN;
-      let ts = ref [parse_or ()] in
-      while peek () = TCOMMA do advance (); ts := parse_or () :: !ts done;
-      expect TRPAREN;
-      For_distinct (List.rev !ts)
-    | TIDENT "range" -> 
-      advance (); expect TLPAREN;
-      let num () = match peek () with TINT n -> advance ();
-      n | _ -> failwith "expected constant" in
-      let lo = num () in expect TCOMMA;
-      let hi = num () in
-      let ts = ref [] in
-      while peek () = TCOMMA do advance (); ts := parse_or () :: !ts done;
-      expect TRPAREN;
-      For_range (lo, hi, List.rev !ts)
-    | _ -> parse_atom ()
-    
-  and parse_atom () =
-    let lhs = parse_or () in
-    match peek () with 
-      | TLBRACK ->
+and parse_formula_atom () = 
+  match peek () with 
+  | TLPAREN -> 
+    let stash = !tokens in 
+    begin 
+      try 
         advance ();
-        let n = match peek () with TINT n -> advance (); n | _ -> failwith "expected constant" in
-        expect TRBRACK;
-        For_atom (At_index (lhs, n))
-      | TLT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_lt, rhs))
-      | TGT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_gt, rhs))
-      | TEQ -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_eq, rhs))
-      | _ -> failwith ("expected relation")
-  and parse_or () =
-    let lhs = ref (parse_xor ()) in
-    while peek () = TLOR do
-      advance (); let rhs = parse_xor () in 
-      lhs := Term_op (!lhs,Op_or ,rhs)
-    done;
-    !lhs
-  and parse_xor () =
-    let lhs = ref (parse_and ()) in
-    while peek () = TLXOR do 
-      advance ();
-      let rhs = parse_and () in
-      lhs := Term_op (!lhs,Op_xor ,rhs) 
-    done;
-    !lhs
-  and parse_and () =
-    let lhs = ref (parse_shift ()) in
-    while peek () = TLAND do
-      advance ();
-      let rhs = parse_shift () in
-      lhs := Term_op (!lhs,Op_and ,rhs) 
-    done;
-    !lhs
-  and parse_shift () = 
-    let lhs = ref (parse_add ()) in 
-    while peek () = TSHL || peek () = TSHR do
-      let op = if peek () = TSHL then Op_shiftl else Op_shiftr in 
-      advance ();
-      let rhs = parse_add () in 
-      lhs := Term_op (!lhs, op, rhs)
-    done;
-    !lhs
-  and parse_add () = 
-    let lhs = ref (parse_mul ()) in 
-    while peek () = TADD || peek () = TSUB do
-      let op = if peek () = TADD then Op_add else Op_sub in 
-      advance ();
-      let rhs = parse_mul () in
-      lhs := Term_op (!lhs, op, rhs)
-    done;
-    !lhs
-  and parse_mul () =
-    let lhs = ref (parse_unary ()) in
-    while peek () = TMUL || peek () = TDIV do 
-      let op = if peek () = TMUL then Op_mul else Op_div in 
-      advance ();
-      let rhs = parse_unary () in 
-      lhs := Term_op (!lhs, op, rhs)
-    done;
-    !lhs
-  and parse_unary () =
-    match peek () with
-    | TTILDE -> advance (); Term_neg(parse_unary ())
-    | _ -> parse_tatom ()
-  and parse_tatom () = 
-    match peek () with 
-    | TINT n -> advance (); Term_const n
-    | TIDENT x -> advance (); Term_var x
-    | TLPAREN ->
-        advance ();
-        let e = parse_or () in
-        (*expect there to be a right parenthesis to match the left one after parsing the inside*)
-        expect TRPAREN;
-        e
-    | _ -> failwith "parse error: expected term"
+        let f = parse_formula () in
+        expect TRPAREN; 
+        f
+      with Failure _ -> 
+        tokens := stash;
+        parse_atom () (* pretend that nothing happened *)
+    end
+  | TIDENT "distinct" -> 
+    advance (); expect TLPAREN;
+    let ts = ref [parse_or ()] in
+    while peek () = TCOMMA do advance (); ts := parse_or () :: !ts done;
+    expect TRPAREN;
+    For_distinct (List.rev !ts)
+  | TIDENT "range" -> 
+    advance (); expect TLPAREN;
+    let num () = match peek () with TINT n -> advance ();
+    n | _ -> failwith "expected constant" in
+    let lo = num () in expect TCOMMA;
+    let hi = num () in
+    let ts = ref [] in
+    while peek () = TCOMMA do advance (); ts := parse_or () :: !ts done;
+    expect TRPAREN;
+    For_range (lo, hi, List.rev !ts)
+  | _ -> parse_atom ()
   
+and parse_atom () =
+  let lhs = parse_or () in
+  match peek () with 
+    | TLBRACK ->
+      advance ();
+      let n = match peek () with TINT n -> advance (); n | _ -> failwith "expected constant" in
+      expect TRBRACK;
+      For_atom (At_index (lhs, n))
+    | TLT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_lt, rhs))
+    | TGT -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_gt, rhs))
+    | TEQ -> advance (); let rhs = parse_or () in For_atom (At_rel (lhs, Rel_eq, rhs))
+    | _ -> failwith ("expected relation")
+and parse_or () =
+  let lhs = ref (parse_xor ()) in
+  while peek () = TLOR do
+    advance (); let rhs = parse_xor () in 
+    lhs := Term_op (!lhs,Op_or ,rhs)
+  done;
+  !lhs
+and parse_xor () =
+  let lhs = ref (parse_and ()) in
+  while peek () = TLXOR do 
+    advance ();
+    let rhs = parse_and () in
+    lhs := Term_op (!lhs,Op_xor ,rhs) 
+  done;
+  !lhs
+and parse_and () =
+  let lhs = ref (parse_shift ()) in
+  while peek () = TLAND do
+    advance ();
+    let rhs = parse_shift () in
+    lhs := Term_op (!lhs,Op_and ,rhs) 
+  done;
+  !lhs
+and parse_shift () = 
+  let lhs = ref (parse_add ()) in 
+  while peek () = TSHL || peek () = TSHR do
+    let op = if peek () = TSHL then Op_shiftl else Op_shiftr in 
+    advance ();
+    let rhs = parse_add () in 
+    lhs := Term_op (!lhs, op, rhs)
+  done;
+  !lhs
+and parse_add () = 
+  let lhs = ref (parse_mul ()) in 
+  while peek () = TADD || peek () = TSUB do
+    let op = if peek () = TADD then Op_add else Op_sub in 
+    advance ();
+    let rhs = parse_mul () in
+    lhs := Term_op (!lhs, op, rhs)
+  done;
+  !lhs
+and parse_mul () =
+  let lhs = ref (parse_unary ()) in
+  while peek () = TMUL || peek () = TDIV do 
+    let op = if peek () = TMUL then Op_mul else Op_div in 
+    advance ();
+    let rhs = parse_unary () in 
+    lhs := Term_op (!lhs, op, rhs)
+  done;
+  !lhs
+and parse_unary () =
+  match peek () with
+  | TTILDE -> advance (); Term_neg(parse_unary ())
+  | _ -> parse_tatom ()
+and parse_tatom () = 
+  match peek () with 
+  | TINT n -> advance (); Term_const n
+  | TIDENT x -> advance (); Term_var x
+  | TLPAREN ->
+      advance ();
+      let e = parse_or () in
+      (*expect there to be a right parenthesis to match the left one after parsing the inside*)
+      expect TRPAREN;
+      e
+  | _ -> failwith "parse error: expected term"
+
 let parse_bit_vector_expr tokens' =
   tokens := !tokens';
   let rec top () = 
@@ -707,7 +716,7 @@ type ltl =
   | R of ltl * ltl
   | Halted
 
-(*this is used by both .while and .prop parsing*)
+(*this is used by .while*)
 let rec parse_block () = 
   let stmts = ref [parse_stmt ()] in 
   while peek () = TSEMICOLON do
@@ -746,7 +755,7 @@ let rec parse_block () =
       end else Assign (x, parse_add ())
     | _ -> failwith "expected instruction"
 
-(*these too*)
+(*this one is used by both*)
 let ident () = match peek () with 
   | TIDENT s -> advance (); s 
   | _ -> failwith "expected identifier"
@@ -783,11 +792,13 @@ let rec parse_ltl () =
     lhs := LAnd (!lhs, parse_ltl_until ()) (*and is left associative*)
   done;
   !lhs
-  and parse_ltl_until () = 
-    let lhs = parse_ltl_unary () in 
-    if peek () = TU then 
-      (advance (); U (lhs, parse_ltl_until ())) 
-    else lhs (* U is right associative*)
+  and parse_ltl_until () =
+  let lhs = ref (parse_ltl_unary ()) in
+  while peek () = TU do
+    advance ();
+    lhs := U (!lhs, parse_ltl_unary ())
+  done;
+  !lhs
   and parse_ltl_unary () = 
     match peek () with 
     | TNOT -> advance (); LNot (parse_ltl_unary ())
@@ -817,7 +828,7 @@ let rec parse_ltl () =
     match parse_atom () with 
     | For_atom a -> LAtom a 
     | _ -> failwith "expected a relation"
-   
+
 
 let parse_props () : ltl list = 
   let checks = ref [] in 
@@ -831,6 +842,7 @@ let parse_props () : ltl list =
   expect TEOF;
   List.rev !checks
 
+  
 
 (* check duplicates, width must be >= 1, and if initial values fit *)
 let check_decls prog =
@@ -841,15 +853,6 @@ let check_decls prog =
     if d.init < 0 || (d.width < 62 && d.init >= 1 lsl d.width) then
       failwith ("variable " ^ d.name ^ ": initial value does not fit");
     Hashtbl.add seen d.name ()) prog.decls
-
-(*labels in props files must exist*)
-let rec check_labels labels = function
-  | AtLoc l -> if not (Hashtbl.mem labels l) then failwith ("unknown label " ^ l)
-  | Halted | LAtom _ -> ()
-  | LNot g | X g | F g | G g -> check_labels labels g
-  | LAnd (a, b) | LOr (a, b) | U (a, b) | R (a, b) ->
-      check_labels labels a; check_labels labels b
-
 
 (* --2 -----------------*)
 type rule = 
@@ -864,6 +867,64 @@ and count_stmt s = match s.instr with
   | If (_, t, e) -> 1 + count_block t + count_block e
   | While (_, b) -> 1 + count_block b
   | _ -> 1
+
+let find_decl decls x =
+  match List.find_opt (fun d -> d.name = x) decls with
+  | Some d -> d | None -> failwith ("unknown variable " ^ x)
+
+let rec width_of_term decls = function
+  | Term_var x -> Some (find_decl decls x).width
+  | Term_const _ -> None
+  | Term_neg t -> width_of_term decls t
+  | Term_op (a, _, b) ->
+      (match width_of_term decls a, width_of_term decls b with
+       | Some w1, Some w2 -> if w1 <> w2 then failwith "width mismatch"; Some w1
+       | Some w, None | None, Some w -> Some w
+       | None, None -> None)
+
+let rec check_consts w = function
+  | Term_const c ->
+      if c < 0 || (w < 62 && c >= 1 lsl w) then
+        failwith (Printf.sprintf "constant %d does not fit in %d bits" c w)
+  | Term_var _ -> ()
+  | Term_neg t -> check_consts w t
+  | Term_op (a, _, b) -> check_consts w a; check_consts w b
+
+let check_atom decls = function
+  | At_index _ -> failwith "bit index not allowed here"
+  | At_rel (a, _, b) ->
+      (match width_of_term decls a, width_of_term decls b with
+       | Some w1, Some w2 when w1 <> w2 -> failwith "width mismatch"
+       | Some w, _ | None, Some w -> check_consts w a; check_consts w b
+       | None, None -> failwith "comparison needs at least one variable")
+
+let rec check_formula decls = function
+  | For_or (a, b) | For_and (a, b) -> check_formula decls a; check_formula decls b
+  | For_not f -> check_formula decls f
+  | For_atom a -> check_atom decls a
+  | For_distinct _ | For_range _ -> failwith "not allowed here"
+
+let rec check_block decls b = List.iter (check_stmt decls) b
+and check_stmt decls s =
+  match s.instr with
+  | Skip -> ()
+  | Nondet x -> ignore (find_decl decls x)
+  | Assign (x, e) ->
+      let w = (find_decl decls x).width in
+      (match width_of_term decls e with
+       | Some w' when w' <> w -> failwith ("width mismatch in assignment to " ^ x)
+       | _ -> ());
+      check_consts w e
+  | If (c, t, e) -> check_formula decls c; check_block decls t; check_block decls e
+  | While (c, b) -> check_formula decls c; check_block decls b
+
+let rec check_ltl decls labels = function
+  | AtLoc l -> if not (Hashtbl.mem labels l) then failwith ("unknown label " ^ l)
+  | Halted -> ()
+  | LAtom a -> check_atom decls a
+  | LNot g | X g | F g | G g -> check_ltl decls labels g
+  | LAnd (a, b) | LOr (a, b) | U (a, b) | R (a, b) ->
+      check_ltl decls labels a; check_ltl decls labels b
 
 let compile prog = 
   let halt = count_block prog.body in (*halt location*)
@@ -1001,7 +1062,7 @@ let state_eq s s' : int =
   big_and (Array.of_list (pc_eq :: var_eqs)) *)
   g_and (v_eq s.pc s'.pc) (unchanged s s') (*another way to do it, since unchanged already did the vars equal part*)
 
-let state_bits s : int list = (* returns all vars as bits, and its one continuous array of literals*)
+let state_bits s : int list = (* returns pc and all vars from one state as bits, and its one continuous array of literals*)
   Array.to_list s.pc @ Hashtbl.fold (fun _ v acc -> Array.to_list v @ acc) s.vars []
 
 let unroll prog rules k : unrolling =
@@ -1015,21 +1076,18 @@ let unroll prog rules k : unrolling =
   for i = 0 to k-1 do 
     add_clause [trans_lit rules states.(i) states.(i+1)]
   done;
-  (* C) for i = 0 .. k,   assert valid_lit halt states.(i) *)
-  for i = 0 to k-1 do 
+  (* C) valid pc in every state, 0..k *)
+  for i = 0 to k do
     add_clause [valid_lit halt states.(i)]
   done;
-  (* D) loop constraints: for l = 1 .. k: loops.(l) <- fresh ();
-        loops.(l) -> state_eq states.(l-1) states.(k)   (a clause, not a gate) *)
+  (* D+E) loop selectors, at most one, linear size.
+     inloop.(i) <-> l_1 \/ ... \/ l_i *)
+  let inloop = Array.make (k + 1) false_lit in
   for l = 1 to k do
     loops.(l) <- fresh ();
-    add_clause [-loops.(l); state_eq states.(l-1) states.(k)]
-  done;
-  (* E) at most one loops.(l) is true: for every pair a < b, [-loops.(a); -loops.(b)] *)
-  for a = 1 to k do
-    for b = a + 1 to k do 
-      add_clause [-loops.(a); -loops.(b)]
-    done
+    add_clause [-loops.(l); state_eq states.(l-1) states.(k)];
+    add_clause [-loops.(l); -inloop.(l-1)];          (* no earlier selector *)
+    inloop.(l) <- g_or inloop.(l-1) loops.(l)
   done;
   { k; states; loops }
   
@@ -1046,61 +1104,55 @@ let rec nnf neg f =
   | U (a, b) -> if neg then R (nnf true a, nnf true b) else U (nnf false a, nnf false b)
   | R (a, b) -> if neg then U (nnf true a, nnf true b) else R (nnf false a, nnf false b)
 
-let range lo hi f = Array.init (max 0 (hi - lo + 1)) (fun d -> f (lo + d))  (* empty if hi < lo *)
 let big_or lits = Array.fold_left g_or false_lit lits
 
 let encode u labels halt phi =
   let k = u.k in
-  let rec enc loop f i =
-    let s = u.states.(i) in
-    let at j g = enc loop g j in (* g holds at position j *)
+  let memo : (ltl, int array) Hashtbl.t = Hashtbl.create 64 in
+  (* value at position k+1 = value at the selected loop entry; false if no loop *)
+  let wrap p =
+    big_or (Array.init k (fun j -> let l = j + 1 in g_and u.loops.(l) p.(l))) in
+  let const b = Array.make (k + 1) (if b then true_lit else false_lit) in
+  let until va vb =
+    (* backwards loop, starts FALSE at k+1 *)
+    let aux = Array.make (k + 2) false_lit in
+    for i = k downto 0 do aux.(i) <- g_or vb.(i) (g_and va.(i) aux.(i+1)) done;
+    let r = Array.make (k + 1) false_lit in
+    r.(k) <- g_or vb.(k) (g_and va.(k) (wrap aux));
+    for i = k - 1 downto 0 do r.(i) <- g_or vb.(i) (g_and va.(i) r.(i+1)) done;
+    r in
+  let release va vb =
+    (* also backwards loop but starts TRUE at k+1 *)
+    let aux = Array.make (k + 2) true_lit in
+    for i = k downto 0 do aux.(i) <- g_and vb.(i) (g_or va.(i) aux.(i+1)) done;
+    let r = Array.make (k + 1) false_lit in
+    r.(k) <- g_and vb.(k) (g_or va.(k) (wrap aux));
+    for i = k - 1 downto 0 do r.(i) <- g_and vb.(i) (g_or va.(i) r.(i+1)) done;
+    r in
+  let rec enc f =
+    match Hashtbl.find_opt memo f with
+    | Some v -> v
+    | None -> let v = build f in Hashtbl.add memo f v; v
+  and build f =
+    let pointwise fn = Array.init (k + 1) fn in
     match f with
-    | AtLoc l -> pc_is s (Hashtbl.find labels l)
-    | Halted -> pc_is s halt
-    | LAtom a -> int_atom ~lookup:(lookup_in s) a
-    | LNot g -> g_not (at i g)                 (* in NNF, g is always an atom *)
-    | LAnd (a, b) -> g_and (at i a) (at i b)
-    | LOr (a, b) -> g_or (at i a) (at i b)
+    | AtLoc l -> pointwise (fun i -> pc_is u.states.(i) (Hashtbl.find labels l))
+    | Halted  -> pointwise (fun i -> pc_is u.states.(i) halt)
+    | LAtom a -> pointwise (fun i -> int_atom ~lookup:(lookup_in u.states.(i)) a)
+    | LNot g  -> Array.map g_not (enc g)          (* g is an atom in NNF *)
+    | LAnd (a, b) -> let va = enc a and vb = enc b in
+        pointwise (fun i -> g_and va.(i) vb.(i))
+    | LOr (a, b) -> let va = enc a and vb = enc b in
+        pointwise (fun i -> g_or va.(i) vb.(i))
     | X g ->
-        if i < k then at (i + 1) g
-        else (match loop with Some l -> at l g | None -> false_lit)
-    | F g ->
-        let lo = (match loop with Some l -> min i l | None -> i) in
-        big_or (range lo k (fun j -> at j g))
-        | G g ->
-        (match loop with
-         | None -> false_lit
-         | Some l -> big_and (range (min i l) k (fun j -> at j g)))
-    | U (a, b) ->
-        (* b holds at some j >= i, and a holds at every position from i to j-1 *)
-        let direct = big_or (range i k (fun j ->
-            g_and (at j b) (big_and (range i (j - 1) (fun n -> at n a))))) in
-        (match loop with
-         | None -> direct
-         | Some l ->
-             (* wrap-around: b at some j in l..i-1, a from i..k and from l..j-1 *)
-             let wrap = big_or (range l (i - 1) (fun j ->
-                 g_and (at j b)
-                   (g_and (big_and (range i k (fun n -> at n a)))
-                          (big_and (range l (j - 1) (fun n -> at n a)))))) in
-             g_or direct wrap)
-    | R (a, b) ->
-        let direct = big_or (range i k (fun j ->
-            g_and (at j a) (big_and (range i j (fun n -> at n b))))) in
-        (match loop with
-         | None -> direct
-         | Some l ->
-             let forever = big_and (range (min i l) k (fun j -> at j b)) in
-             let wrap = big_or (range l (i - 1) (fun j ->
-                 g_and (at j a)
-                   (g_and (big_and (range i k (fun n -> at n b)))
-                          (big_and (range l j (fun n -> at n b)))))) in
-             g_or direct (g_or forever wrap))
+        let vg = enc g in
+        pointwise (fun i -> if i < k then vg.(i+1) else wrap vg)
+    | U (a, b) -> until (enc a) (enc b)
+    | R (a, b) -> release (enc a) (enc b)
+    | F g -> until (const true) (enc g)
+    | G g -> release (const false) (enc g)
   in
-  let looped = Array.init k (fun j ->
-    let l = j + 1 in g_and u.loops.(l) (enc (Some l) phi 0)) in
-  Array.fold_left g_or (enc None phi 0) looped
-
+  (enc phi).(0)
 
 let check prog (rules, labels, halt) props max_k =
   let pc_namer labels halt =
@@ -1146,7 +1198,7 @@ let check prog (rules, labels, halt) props max_k =
             done
         end
       end
-    in go 1) props
+    in go 0) props
 
 
 
@@ -1241,11 +1293,14 @@ let main_a03 () =
   tokenize ~keywords:a03_keywords (read_file Sys.argv.(1));
   let prog = parse_program () in
   check_decls prog;
+  check_block prog.decls prog.body;
   let (rules, labels, halt) = compile prog in 
   tokenize ~keywords:a03_keywords (read_file Sys.argv.(2));
   let props = parse_props () in
-  List.iter (check_labels labels) props;
+  List.iter (check_ltl prog.decls labels) props;
+  
   let k = int_of_string Sys.argv.(4) in (* because argv: prog, .while, .prop, --max-bound, k *)
+  if k < 1 then failwith "--max-bound must be positive";
   check prog (rules, labels, halt) props k
 
 let () = 
