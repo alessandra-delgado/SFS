@@ -226,14 +226,16 @@ let v_sub a b = fst (v_add_carry a (Array.map g_not b) true_lit) (* a + -b + 1*)
 
 (* shift left by a fixed k*)
 let shift_const left v k = 
-  Array.init width (fun i -> 
+  let w = Array.length v in
+  Array.init w (fun i -> 
     let j = if left then i - k else i + k in
-    if j >= 0 && j < width then v.(j) else false_lit)
+    if j >= 0 && j < w then v.(j) else false_lit)
 
 let v_mul a b = 
-  let acc = ref (Array.make width false_lit) in
+  let w = Array.length a in
+  let acc = ref (Array.make w false_lit) in
   (* shift and add *)
-  for i = 0 to width - 1 do (*kind of like when you do it on paper?*)
+  for i = 0 to w - 1 do (*kind of like when you do it on paper?*)
     let pp = Array.map (fun x -> g_and x b.(i)) (shift_const true a i) in
     acc := v_add ! acc pp
   done;
@@ -241,22 +243,24 @@ let v_mul a b =
 
 (* shifts by a variable amount, either left or right, label is just for better readability*)
 let v_shift ~left vec amount = 
+  let w = Array.length vec in (*might as well*)
   let res = ref vec in
   let overflow = ref false_lit in
   Array.iteri 
     ( fun k s ->
-      if 1 lsl k < width then res := Array.map2 (g_mux s) (shift_const left !res (1 lsl k) ) !res
+      if 1 lsl k < w then res := Array.map2 (g_mux s) (shift_const left !res (1 lsl k) ) !res
       else overflow := g_or !overflow s
   ) amount; 
   Array.map (fun r -> g_and (-(!overflow)) r) !res
 
 (* textbook long div*)
 let v_div a b = 
+  let w = Array.length a in
   let b' = Array.append b [| false_lit |] in
-  let result = ref (Array.make (width + 1) false_lit) in (*one more bit*)
-  let quocient = Array.make width false_lit in 
-  for i = width - 1 downto 0 do
-    let sh = Array.append [| a.(i) |] (Array.sub !result 0 width) in
+  let result = ref (Array.make (w + 1) false_lit) in (*one more bit*)
+  let quocient = Array.make w false_lit in 
+  for i = w - 1 downto 0 do
+    let sh = Array.append [| a.(i) |] (Array.sub !result 0 w) in
     let gt_or_eq = g_not (v_lt sh b') in
     quocient.(i) <- gt_or_eq;
     result := Array.map2 (g_mux gt_or_eq) (v_sub sh b') sh
@@ -324,6 +328,7 @@ let v_div a b =
       UNSAT -> try k+1; after K print LTL NO COUNTEREXAMPLE UP TO K*)
 
 (* !NOTE: steps 1-3 should run once per program. but  4-6 repeat for each property and each depth k = 0..K, until a counterexample is found. *)
+(* https://fmv.jku.at/papers/LatvalaBiereHeljankoJunttila-FMCAD04.pdf *)
 
 
 
@@ -361,6 +366,7 @@ let a03_keywords : (string, token) Hashtbl.t =
 
 (*global tokens ref*)
 let tokens = ref []
+let ntokens = ref 0  
 
 let tokenize ?(keywords = no_keywords) s = 
   tokens := [];
@@ -428,6 +434,7 @@ let tokenize ?(keywords = no_keywords) s =
     (*3 - increment position *)
     incr pos;
     done;
+    ntokens := List.length !tokens; 
     tokens := List.rev (TEOF :: !tokens)
 
 (* peek the next token, returns that same token*) 
@@ -438,11 +445,12 @@ let peek () = match !tokens with
 let advance () = match !tokens with 
   | _ :: tl -> tokens := tl
   | [] -> () 
+
 (* expect the next token to be t: if this happens, then advance*)
+let current_file = ref "" (* just for debug *)
 let expect t =
   if peek () = t then advance ()
-  else failwith "parse error: unexpected token"
-
+  else failwith (Printf.sprintf "%s: parse error at token #%d" !current_file (!ntokens - List.length !tokens + 1)) (*also just for debug*)
 
   (*precedence ... follows the ast order for the most part*)
 let rec parse_formula () =
@@ -1198,16 +1206,45 @@ let check prog (rules, labels, halt) props max_k =
             done
         end
       end
-    in go 0) props
+    in go 1) props (* O enunciado pede k = 1..k mas o paper considera começar em 0... :/ I'll assume because of the output trace, but that doesn't really change anything, does it?*)
 
 
 
 
 
 (* ---------------------------------------------------------------------------------------------------------------------------------- *)
-let _run test = 
-  let fmt_stdout = Format.std_formatter in
-  let fmt_stderr = Format.err_formatter in
+let fmt_stdout = Format.std_formatter
+let fmt_stderr = Format.err_formatter
+let _print_in_dec assign = 
+  Hashtbl.iter (fun name bits ->
+  let value = ref 0 in
+  Array.iteri (fun i v ->
+    if List.mem v assign then value := !value lor (1 lsl i)
+  ) bits;
+  Format.fprintf fmt_stderr "%s = %d\n" name !value
+  ) env
+
+
+let _print_in_bin assign = 
+  Hashtbl.iter (fun name bits ->
+    let n = Array.length bits in
+    let value = ref (String.init n (fun i ->
+      if List.mem bits.(n - 1 - i) assign then '1' else '0')) in
+    Format.fprintf fmt_stderr "%s = %s\n" name !value
+  ) env
+
+let _print_grid assign =
+  for i = 0 to 4 do
+    for j = 0 to 4 do
+      let bits = Hashtbl.find env (Printf.sprintf "c%d%d" i j) in
+      let value = ref 0 in
+      Array.iteri (fun k v -> if List.mem v assign then value := !value lor (1 lsl k)) bits;
+      Format.fprintf fmt_stdout "%d " !value
+    done;
+    Format.fprintf fmt_stdout "@\n"
+  done
+      
+let _run ?(print = _print_in_dec) test = 
   begin
     match solve test with
     | Some assign -> 
@@ -1219,38 +1256,7 @@ let _run test =
       (*the individual variables become unreadable for me at some point*)
 
       Format.fprintf fmt_stdout "SAT\n"; 
-
-      let _print_in_dec () = 
-        Hashtbl.iter (fun name bits ->
-        let value = ref 0 in
-        Array.iteri (fun i v ->
-          if List.mem v assign then value := !value lor (1 lsl i)
-        ) bits;
-        Format.fprintf fmt_stderr "%s = %d\n" name !value
-        ) env
-      in
-      let _print_in_bin () = 
-        Hashtbl.iter (fun name bits ->
-          let n = Array.length bits in
-          let value = ref (String.init n (fun i ->
-            if List.mem bits.(n - 1 - i) assign then '1' else '0')) in
-          Format.fprintf fmt_stderr "%s = %s\n" name !value
-        ) env
-      in
-      let _print_grid () =
-        for i = 0 to 4 do
-          for j = 0 to 4 do
-            let bits = Hashtbl.find env (Printf.sprintf "c%d%d" i j) in
-            let value = ref 0 in
-            Array.iteri (fun k v -> if List.mem v assign then value := !value lor (1 lsl k)) bits;
-            Format.fprintf fmt_stdout "%d " !value
-          done;
-          Format.fprintf fmt_stdout "@\n"
-        done
-      in
-      _print_grid ();
-      (* _print_in_bin () *)(*;
-      _print_in_dec ()*)
+      print assign
     | None -> Format.fprintf fmt_stdout "UNSAT\n" 
   end;
   Format.pp_print_flush fmt_stdout ();
@@ -1267,10 +1273,7 @@ let _read_all () =
     with End_of_file -> ());
     Buffer.contents buf 
   
-
-let main_a02 () =
-  
-
+let _main_futoshiki () =
   (*1 - parse*)
   tokenize (_read_all ());
   let _input = parse_bit_vector_expr tokens in
@@ -1284,7 +1287,19 @@ let main_a02 () =
   (*3 - solve*)
   _run !clauses
 
+let main_a02 () = (* I've been sleep deprived. And, for the entire time, I associated A02 as the futoshiki one... But, hey, at least they're compatible! *)
+  (*1 - parse*)
+  tokenize (_read_all ());
+  let _input = parse_bit_vector_expr tokens in
+
+  (*2 - "interpret" *)
+  interpret _input; 
+
+  (*3 - solve*)
+  _run !clauses
+
 let read_file path =
+  current_file := path;
   let ic = open_in path in
   let s = really_input_string ic (in_channel_length ic) in
   close_in ic; s

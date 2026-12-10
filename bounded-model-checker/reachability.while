@@ -1,0 +1,12 @@
+var x : 9 = 1;
+var c : 1 = 0;
+begin
+  while x < 200 do
+    c := nondet();
+    if c = 0 then
+      x := x + x
+    else
+      x := x + 3
+    end
+  end
+end

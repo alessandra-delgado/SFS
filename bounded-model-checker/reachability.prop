@@ -1,0 +1,4 @@
+check LTL G not (x = 2);
+check LTL G not (x = 4);
+check LTL G not (x = 25);
+check LTL G not (x = 100);

@@ -1,0 +1,11 @@
+var x:8 = 0;
+var y:8 = 0;
+begin
+  x := nondet();
+  y := nondet();
+  if x > 1 and y > 1 and x < 16 and y < 16 and x · y = 143 then
+    found: skip
+  else
+    skip
+  end
+end
