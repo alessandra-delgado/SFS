@@ -1,3 +1,6 @@
+check LTL G (x < 3);
+check LTL G F at(increment);
+check LTL F G halted;
 check LTL G (x < 4);
 check LTL F halted;
 check LTL (x < 3) U halted;
