@@ -1,0 +1,29 @@
+
+  $ bounded-model-checker in1.while in1.prop --max-bound 5 2>/dev/null
+  LTL NO COUNTEREXAMPLE UP TO 5
+  LTL NO COUNTEREXAMPLE UP TO 5
+  LTL NO COUNTEREXAMPLE UP TO 5
+  LTL NO COUNTEREXAMPLE UP TO 5
+  LTL NO COUNTEREXAMPLE UP TO 5
+  LTL NO COUNTEREXAMPLE UP TO 5
+  LTL NO COUNTEREXAMPLE UP TO 5
+  LTL NO COUNTEREXAMPLE UP TO 5
+
+  $ bounded-model-checker in1.while in1.prop --max-bound 8 2>/dev/null
+  LTL COUNTEREXAMPLE
+  LTL COUNTEREXAMPLE
+  LTL NO COUNTEREXAMPLE UP TO 8
+  LTL NO COUNTEREXAMPLE UP TO 8
+  LTL NO COUNTEREXAMPLE UP TO 8
+  LTL COUNTEREXAMPLE
+  LTL NO COUNTEREXAMPLE UP TO 8
+  LTL NO COUNTEREXAMPLE UP TO 8
+
+  $ bounded-model-checker reachability.while reachability.prop --max-bound 5 2>/dev/null
+  LTL COUNTEREXAMPLE
+  LTL COUNTEREXAMPLE
+  LTL NO COUNTEREXAMPLE UP TO 5
+  LTL NO COUNTEREXAMPLE UP TO 5
+
+  $ bounded-model-checker int_factor.while int_factor.prop --max-bound 5 2>/dev/null
+  LTL COUNTEREXAMPLE

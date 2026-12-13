@@ -1,3 +1,6 @@
-(test
- (name test_bounded_model_checker)
- (libraries bounded_model_checker))
+(cram
+ (deps
+  %{bin:bounded-model-checker}
+  in1.while in1.prop
+  reachability.while reachability.prop
+  int_factor.while int_factor.prop))
