@@ -5,22 +5,20 @@
 (generate_opam_files true)
 
 (source
- (github username/reponame))
+ (github alessandra-delgado/SFS))
 
-(authors "Author Name <author@example.com>")
+(authors "Alessandra Delgado")
 
-(maintainers "Maintainer Name <maintainer@example.com>")
+(maintainers "Alessandra Delgado")
 
-(license LICENSE)
-
-(documentation https://url/to/documentation)
+(license GNU-V3)
 
 (package
  (name bounded-model-checker)
- (synopsis "A short synopsis")
- (description "A longer description")
- (depends ocaml)
- (tags
-  ("add topics" "to describe" your project)))
+ (synopsis
+  "SFS project: SAT-based bounded model checker for While programs with LTL properties")
+ (description
+  "A small OCaml bounded model checker. It reads a While program and a file of LTL properties, compiles the program to a control flow graph with an explicit program counter, and unrolls it up to a given bound. Each negated property is encoded in CNF following Latvala, Biere, Heljanko and Junttila, using bit-blasting and the Tseytin transformation, and solved with the DPLL algorithm. For every property it reports a counterexample trace or that none exists up to the bound.")
+ (depends ocaml))
 
 ; See the complete stanza docs at https://dune.readthedocs.io/en/stable/reference/dune-project/index.html
