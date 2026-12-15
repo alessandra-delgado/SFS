@@ -1,0 +1,33 @@
+var c00 : 3 = 1;
+var c01 : 3 = 0;
+var c02 : 3 = 0;
+var c10 : 3 = 0;
+var c11 : 3 = 0;
+var c12 : 3 = 1;
+var c20 : 3 = 0;
+var c21 : 3 = 0;
+var c22 : 3 = 0;
+begin
+  c01 := nondet();
+  c02 := nondet();
+  c10 := nondet();
+  c11 := nondet();
+  c20 := nondet();
+  c21 := nondet();
+  c22 := nondet();
+  if c01 > 0 and c01 < 4 and c02 > 0 and c02 < 4
+     and c10 > 0 and c10 < 4 and c11 > 0 and c11 < 4
+     and c20 > 0 and c20 < 4 and c21 > 0 and c21 < 4
+     and c22 > 0 and c22 < 4
+     and not (c00 = c01) and not (c00 = c02) and not (c01 = c02)
+     and not (c10 = c11) and not (c10 = c12) and not (c11 = c12)
+     and not (c20 = c21) and not (c20 = c22) and not (c21 = c22)
+     and not (c00 = c10) and not (c00 = c20) and not (c10 = c20)
+     and not (c01 = c11) and not (c01 = c21) and not (c11 = c21)
+     and not (c02 = c12) and not (c02 = c22) and not (c12 = c22)
+     and c01 < c02 and c11 > c21 then
+    found: skip
+  else
+    skip
+  end
+end
